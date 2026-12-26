@@ -1,0 +1,320 @@
+#!/bin/sh
+# psportal-deps -- PRE-INSTALL script: check and auto-install missing
+# dependencies of openwrt-psportal-jailbreak on the router
+# (opkg 24.10.5 / apk 25.12.7). Run BEFORE installing the ipk/apk;
+# this script is deliberately NOT part of the installed package.
+#
+# Modeled on install-nx2-zeldanotes-deps.sh:
+#   * reads installed packages + Provides from opkg/apk
+#   * checks core, network-service and firewall dependencies plus runtime state
+#   * installs only missing packages; batch install falls back to one-by-one
+#   * re-verifies every package after installation
+#
+# Usage (as root on the router, before installing the package):
+#   sh psportal-deps                  # check and install missing dependencies
+#   sh psportal-deps --check          # check only (no install, no feed refresh)
+#   sh psportal-deps --no-update      # skip opkg/apk update
+#
+# Environment:
+#   PSPORTAL_DEPS_NO_UPDATE=1      # equivalent to --no-update
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+WORK="${TMPDIR:-/tmp}/psportal-deps.$$"
+cleanup() {
+	rm -f "$WORK/installed" "$WORK/provides" "$WORK/to-install" 2>/dev/null
+	rmdir "$WORK" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+mkdir -p "$WORK" || exit 2
+
+CHECK_ONLY=0
+NO_UPDATE=0
+QUIET=0
+AUTO=0
+for arg in "$@"; do
+	case "$arg" in
+		--check|-c)   CHECK_ONLY=1 ;;
+		--no-update)  NO_UPDATE=1 ;;
+		--quiet|-q)   QUIET=1 ;;
+		--auto)       AUTO=1 ;;
+		--yes|-y)     : ;;  # non-interactive by default; kept for compatibility
+		-h|--help)
+			sed -n '2,18p' "$0"
+			exit 0
+			;;
+		*)
+			echo "unknown argument: $arg (use --help)" >&2
+			exit 2
+			;;
+	esac
+done
+[ "${PSPORTAL_DEPS_NO_UPDATE:-0}" = "1" ] && NO_UPDATE=1
+
+if [ "$(id -u)" != "0" ]; then
+	echo "error: root privileges are required to install packages." >&2
+	exit 2
+fi
+
+INSTALLED="$WORK/installed"
+PROVIDES="$WORK/provides"
+TO_INSTALL="$WORK/to-install"
+: > "$PROVIDES"
+: > "$TO_INSTALL"
+
+refresh_installed() {
+	: > "$PROVIDES"
+	if [ "$MANAGER" = "opkg" ]; then
+		opkg list-installed 2>/dev/null | awk 'NF { print $1 }' | tr -d '\r' | sort -u > "$INSTALLED"
+		if [ -r /usr/lib/opkg/status ]; then
+			awk '
+				/^Package:[ \t]/ { print $2 }
+				/^Provides:[ \t]/ {
+					sub(/^Provides:[ \t]*/, "")
+					n = split($0, a, ",")
+					for (i = 1; i <= n; i++) {
+						split(a[i], b, " ")
+						if (b[1] != "") print b[1]
+					}
+				}
+			' /usr/lib/opkg/status | tr -d '\r' | sort -u > "$PROVIDES"
+		fi
+	else
+		if apk list --manifest >/dev/null 2>&1; then
+			apk list --manifest 2>/dev/null | awk 'NF { print $1 }' | tr -d '\r' | sort -u > "$INSTALLED"
+		elif [ -r /lib/apk/db/installed ]; then
+			# apk-tools 2 text database fallback
+			awk '/^P:/ { print substr($0, 3) }' /lib/apk/db/installed | tr -d '\r' | sort -u > "$INSTALLED"
+			awk '
+				/^p:/ {
+					line = substr($0, 3)
+					n = split(line, a, " ")
+					for (i = 1; i <= n; i++) {
+						split(a[i], b, "=")
+						if (b[1] != "") print b[1]
+					}
+				}
+			' /lib/apk/db/installed | tr -d '\r' | sort -u > "$PROVIDES"
+		else
+			echo "error: cannot query installed packages via apk." >&2
+			return 2
+		fi
+	fi
+	return 0
+}
+
+if command -v opkg >/dev/null 2>&1; then
+	MANAGER="opkg"
+elif command -v apk >/dev/null 2>&1; then
+	MANAGER="apk"
+else
+	echo "error: neither opkg nor apk found (run this on the OpenWrt router)." >&2
+	exit 2
+fi
+refresh_installed || exit 2
+
+is_installed() {
+	pkg="$1"
+	grep -qxF "$pkg" "$INSTALLED" 2>/dev/null && return 0
+	grep -qxF "$pkg" "$PROVIDES" 2>/dev/null && return 0
+	if [ "$MANAGER" = "apk" ] && apk info -e "$pkg" >/dev/null 2>&1; then
+		return 0
+	fi
+	# OpenWrt ABI-versioned package names, e.g. libopenssl3 / libubox20240329
+	grep -Eq "^${pkg}(-[0-9]+|[0-9]+)$" "$INSTALLED" 2>/dev/null && return 0
+	return 1
+}
+
+ok_line() { [ "$QUIET" = "1" ] || printf '  [OK]    %s\n' "$1"; }
+miss_line() {
+	if [ "$QUIET" = "1" ]; then
+		printf '  [MISSING] %s\n' "$1"
+	else
+		printf '  [缺失]  %s\n' "$1"
+	fi
+	printf '%s\n' "$1" >> "$TO_INSTALL"
+}
+
+# Check a group of required packages; missing ones are appended to $TO_INSTALL
+check_group() {
+	title="$1"
+	shift
+	echo "== $title =="
+	for pkg in "$@"; do
+		if is_installed "$pkg"; then
+			ok_line "$pkg"
+		else
+			miss_line "$pkg"
+		fi
+	done
+}
+
+# Either package satisfies the requirement; install the preferred one if both
+# are absent (e.g. firewall4/fw4 vs firewall/fw3, python3-openssl vs py3-openssl).
+check_any() {
+	title="$1"
+	preferred="$2"
+	shift 2
+	echo "== $title =="
+	for pkg in "$@"; do
+		if is_installed "$pkg"; then
+			ok_line "$pkg (one of: $*)"
+			return 0
+		fi
+	done
+	if [ "$QUIET" = "1" ]; then
+		printf '  [MISSING] %s\n' "$*"
+	else
+		printf '  [缺失]  %s\n' "$*"
+	fi
+	printf '%s\n' "$preferred" >> "$TO_INSTALL"
+}
+
+echo "openwrt-psportal-jailbreak dependency check"
+echo "package manager: $MANAGER"
+[ "$CHECK_ONLY" = "1" ] && echo "mode: check only (--check)"
+[ "$AUTO" = "1" ] && echo "mode: auto (invoked by setup)"
+
+# Dependency sources: Makefile DEPENDS, psportal-setup/check/init runtime commands.
+check_group "core (required)" \
+	python3 uci
+
+check_any "python3 ssl module (required for trusted HTTPS)" \
+	python3-openssl python3-openssl py3-openssl
+
+check_group "network services (required; narrowed by IP, never stopped)" \
+	dnsmasq uhttpd
+
+check_any "firewall framework (required for MAC-level WAN block)" \
+	firewall4 firewall4 firewall
+
+check_group "adb client (required for automatic launcher install after root)" \
+	adb
+
+# Deduplicated missing list
+MISSING=$(sort -u "$TO_INSTALL" | tr '\n' ' ' | sed 's/ *$//')
+: > "$TO_INSTALL"
+[ -n "$MISSING" ] && printf '%s\n' $MISSING > "$TO_INSTALL"
+
+echo "== runtime =="
+if command -v python3 >/dev/null 2>&1 && \
+	python3 -c 'import http.server, ssl, socketserver, urllib.parse' >/dev/null 2>&1; then
+	ok_line "python3 http.server / ssl / socketserver / urllib.parse"
+else
+	echo "  [MISSING] python3 ssl/http modules (install python3 + python3-openssl)"
+fi
+for cmd in uci flock ip adb; do
+	if command -v "$cmd" >/dev/null 2>&1; then
+		ok_line "$cmd command"
+	else
+		echo "  [MISSING] $cmd command"
+	fi
+done
+for init in dnsmasq uhttpd firewall; do
+	if [ -x "/etc/init.d/$init" ]; then
+		ok_line "/etc/init.d/$init"
+	else
+		echo "  [MISSING] /etc/init.d/$init"
+	fi
+done
+if [ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1; then
+	ok_line "fw4 (nftables)"
+elif command -v iptables >/dev/null 2>&1; then
+	ok_line "fw3 (iptables/ip6tables)"
+else
+	echo "  [MISSING] firewall backend (fw4/nft or fw3/iptables)"
+fi
+if is_installed openwrt-psportal-jailbreak; then
+	ok_line "openwrt-psportal-jailbreak installed"
+else
+	echo "  [提示]  plugin package itself not installed yet"
+fi
+
+COUNT=$(wc -l < "$TO_INSTALL" | tr -d ' ')
+echo
+echo "missing packages: $COUNT"
+if [ "$COUNT" -gt 0 ]; then
+	printf '  - '; tr '\n' ' ' < "$TO_INSTALL"; echo
+
+	if [ "$CHECK_ONLY" = "1" ]; then
+		echo "check-only mode: no packages installed. Run 'psportal-deps' to install them."
+		exit 1
+	fi
+
+	if [ "$NO_UPDATE" = "1" ]; then
+		echo "skipping package index refresh (--no-update)."
+	else
+		echo "refreshing package index..."
+		if [ "$MANAGER" = "opkg" ]; then
+			if ! opkg update; then
+				if ls /var/opkg-lists/* >/dev/null 2>&1; then
+					echo "warning: some feeds failed to refresh; continuing with cached indexes." >&2
+				else
+					echo "error: opkg update failed and no index available; check network and /etc/opkg/distfeeds.conf." >&2
+					exit 1
+				fi
+			fi
+		else
+			if ! apk update; then
+				echo "warning: apk update failed; continuing with cached indexes (check /etc/apk/repositories)." >&2
+			fi
+		fi
+	fi
+
+	echo "installing missing packages..."
+	if [ "$MANAGER" = "opkg" ]; then
+		opkg install $MISSING
+		RC=$?
+		if [ "$RC" -ne 0 ]; then
+			echo "batch install failed, retrying one package at a time:"
+			for pkg in $MISSING; do
+				if is_installed "$pkg"; then
+					continue
+				fi
+				printf '  -> %s: ' "$pkg"
+				if opkg install "$pkg" >/dev/null 2>&1; then
+					echo "OK"
+				else
+					echo "FAILED"
+				fi
+			done
+		fi
+	else
+		apk add $MISSING
+		RC=$?
+		if [ "$RC" -ne 0 ]; then
+			echo "batch install failed, retrying one package at a time:"
+			for pkg in $MISSING; do
+				if is_installed "$pkg"; then
+					continue
+				fi
+				printf '  -> %s: ' "$pkg"
+				if apk add "$pkg" >/dev/null 2>&1; then
+					echo "OK"
+				else
+					echo "FAILED"
+				fi
+			done
+		fi
+	fi
+
+	refresh_installed || exit 2
+	STILL=""
+	for pkg in $MISSING; do
+		is_installed "$pkg" || STILL="${STILL}${pkg} "
+	done
+	if [ -n "$STILL" ]; then
+		echo
+		echo "still missing after install: $STILL" >&2
+		echo "check repositories or install the packages above manually." >&2
+		exit 1
+	fi
+fi
+
+echo
+if command -v python3 >/dev/null 2>&1 && \
+	! python3 -c 'import http.server, ssl, socketserver, urllib.parse' >/dev/null 2>&1; then
+	echo "error: python3 is installed but ssl/http modules are still unavailable (python3-openssl)." >&2
+	exit 1
+fi
+
+echo "dependencies ready."
+exit 0

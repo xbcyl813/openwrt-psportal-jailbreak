@@ -1,0 +1,181 @@
+#!/bin/sh
+# psportal-postroot -- automatic Vulcan Launcher installation after temporary root.
+#
+# Runs as a procd instance alongside pspp_server.py. Watches the server access
+# log for a Jailbreak page load (root_ui.js), resolves the Portal IP from UCI
+# portal_ip or the DHCP lease of portal_mac, waits for adbd on TCP/5555, then
+# connects using the bundled paired adbkey and installs the bundled launcher APK.
+#
+# Usage:
+#   psportal-postroot --watch   # long-running procd mode (default)
+#   psportal-postroot --once    # single scan for a new Jailbreak trigger
+#
+# All commands explicitly check return codes (no set -e) so a missing adb or a
+# failed install never kills the watcher.
+
+CONF="psportal"
+SHARE="/usr/share/psportal"
+DEFAULT_STATE="/tmp/psportal"
+
+log() {
+	echo "[psportal-postroot] $*"
+	logger -t "psportal-postroot" "$*"
+}
+
+uci_get() {
+	uci -q get "$1" 2>/dev/null || :
+}
+
+state_dir=$(uci_get "${CONF}.global.state_dir")
+[ -n "$state_dir" ] || state_dir="$DEFAULT_STATE"
+ACCESS_LOG="$state_dir/access.log"
+MARK_DIR="$state_dir/postroot"
+
+adb_key=$(uci_get "${CONF}.global.adb_key")
+[ -n "$adb_key" ] || adb_key="$SHARE/adbkey"
+apk=$(uci_get "${CONF}.global.apk")
+[ -n "$apk" ] || apk="$SHARE/vulcan-launcher.apk"
+component=$(uci_get "${CONF}.global.launcher_component")
+[ -n "$component" ] || component="dev.vulcanlauncher/dev.vulcanlauncher.MainActivity"
+portal_mac=$(uci_get "${CONF}.global.portal_mac" | tr 'a-f-' 'A-F:' | tr -d ' ')
+
+mkdir -p "$MARK_DIR" "$state_dir/adbhome/.android" 2>/dev/null || :
+SEEN_FILE="$MARK_DIR/seen_lines"
+
+# adb reads $HOME/.android/adbkey (private) and adbkey.pub (public). Point a
+# private HOME at symlinks to the bundled pair so we never touch /root/.android.
+if [ -f "$adb_key" ] && [ -f "${adb_key}.pub" ]; then
+	[ -L "$state_dir/adbhome/.android/adbkey" ] || \
+		ln -s "$adb_key" "$state_dir/adbhome/.android/adbkey" 2>/dev/null || :
+	[ -L "$state_dir/adbhome/.android/adbkey.pub" ] || \
+		ln -s "${adb_key}.pub" "$state_dir/adbhome/.android/adbkey.pub" 2>/dev/null || :
+fi
+export HOME="$state_dir/adbhome"
+export ADB_VENDOR_KEYS="$SHARE"
+
+resolve_portal_ip() {
+	local fixed="$1" lease
+	[ -n "$fixed" ] && { echo "$fixed"; return 0; }
+	[ -n "$portal_mac" ] || return 1
+	lease=$(awk -v m="$portal_mac" 'tolower($2) == tolower(m) { print $3; exit }' \
+		/tmp/dhcp.leases 2>/dev/null)
+	[ -n "$lease" ] && { echo "$lease"; return 0; }
+	return 1
+}
+
+port_open() {
+	python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" >/dev/null 2>&1
+}
+
+install_for_ip() {
+	local ip="$1" connected=0 i=0 rc
+	[ -n "$ip" ] || { log "cannot determine Portal IP; aborting launcher install"; return 1; }
+	log "Jailbreak page detected for $ip; waiting for adbd on ${ip}:5555"
+
+	while [ "$i" -lt 45 ]; do
+		if port_open "$ip" 5555; then
+			connected=1
+			break
+		fi
+		i=$((i + 2))
+		sleep 2
+	done
+	if [ "$connected" != "1" ]; then
+		log "timeout waiting for ${ip}:5555 (root chain did not start adbd)"
+		return 1
+	fi
+
+	if ! command -v adb >/dev/null 2>&1; then
+		log "adb client missing; run preinstall/psportal-deps on the router"
+		return 1
+	fi
+	if [ ! -f "$apk" ]; then
+		log "launcher APK missing: $apk"
+		return 1
+	fi
+
+	i=0
+	while [ "$i" -lt 3 ]; do
+		if adb connect "${ip}:5555" >/dev/null 2>&1; then
+			break
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	if ! adb devices 2>/dev/null | grep -q "^${ip}:5555[[:space:]]*device"; then
+		log "adb connect failed for ${ip}:5555 (ADB key mismatch or authorization refused)"
+		return 1
+	fi
+
+	rc=0
+	timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		log "adb install failed (rc=$rc) for $ip"
+		return 1
+	fi
+	log "launcher APK installed on $ip"
+
+	if [ -n "$component" ]; then
+		if timeout 30 adb -s "${ip}:5555" shell cmd package set-home-activity "$component" \
+			>/dev/null 2>&1; then
+			log "default launcher set to $component on $ip"
+		else
+			log "WARNING: could not set default home activity to $component on $ip"
+		fi
+	fi
+
+	touch "$MARK_DIR/done.${ip}" 2>/dev/null || :
+	log "post-root automation complete for $ip"
+	return 0
+}
+
+scan_once() {
+	[ "$(uci_get "${CONF}.global.enabled")" = "1" ] || return 0
+	[ "$(uci_get "${CONF}.global.auto_install_launcher")" != "0" ] || return 0
+	[ -f "$ACCESS_LOG" ] || return 0
+
+	local total seen new_lines hit ip fixed
+	total=$(wc -l < "$ACCESS_LOG" 2>/dev/null | tr -d ' ')
+	[ -n "$total" ] || return 0
+	seen=$(cat "$SEEN_FILE" 2>/dev/null || :)
+	case "$seen" in
+		''|*[!0-9]*) seen="$total"; echo "$seen" > "$SEEN_FILE"; return 0 ;;
+	esac
+	if [ "$total" -le "$seen" ]; then
+		return 0
+	fi
+	new_lines=$(tail -n "$((total - seen))" "$ACCESS_LOG" 2>/dev/null)
+	echo "$total" > "$SEEN_FILE"
+
+	hit=$(echo "$new_lines" | grep 'GET www.playstation.com/root_ui.js' | tail -n 1)
+	[ -n "$hit" ] || return 0
+	ip=$(echo "$hit" | awk '{print $2}')
+	[ -n "$ip" ] || return 0
+	[ -f "$MARK_DIR/done.${ip}" ] && return 0
+	fixed=$(uci_get "${CONF}.global.portal_ip")
+	resolved=$(resolve_portal_ip "$fixed") || :
+	[ -n "$resolved" ] && ip="$resolved"
+	install_for_ip "$ip" || :
+	return 0
+}
+
+MODE="${1:---watch}"
+if [ "$MODE" = "--once" ]; then
+	scan_once
+	exit 0
+fi
+
+# On start, seed the line counter so pre-existing log lines are not replayed.
+# If access.log does not exist yet, start at line 0 so the first Jailbreak is caught.
+if [ ! -f "$SEEN_FILE" ]; then
+	if [ -f "$ACCESS_LOG" ]; then
+		wc -l < "$ACCESS_LOG" 2>/dev/null | tr -d ' ' > "$SEEN_FILE"
+	else
+		echo 0 > "$SEEN_FILE"
+	fi
+fi
+
+while :; do
+	scan_once
+	sleep 3
+done

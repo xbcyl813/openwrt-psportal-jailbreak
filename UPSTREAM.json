@@ -1,0 +1,16 @@
+{
+  "repo": "https://codeberg.org/Sy1ens/qLiteOut",
+  "branch": "main",
+  "commit": "3c802dc2f917cf9d8bc98ff425a5de220b15c0f8",
+  "date": "2026-12-24T22:40:21+01:00",
+  "message": "Update README.md",
+  "synced_at": "2026-12-25T16:34:09.212542+00:00",
+  "tracked_files": {
+    "www/index.html": "93c52c24968cd72618a8e52cf32d7c9a797339a1305c5bdb4cc91cc268cf4022",
+    "www/v8prim.js": "f53702c78d55119deb60d15b72c8fd1806f7111cb1ace20ee94ef1205119f218",
+    "www/root_adb_payload.js": "11a512e48f16a1fd6a097a159907c005923595c75c3d34858290334c471c98b5",
+    "www/root_adb.js": "a12530c0f4d56fd1e19cf3f11ad2ca73eafbc278d604662bc9cfc47126a438cb",
+    "www/root_ui.js": "ab73871563b61d4c7e6afa1f4e2338c6e538f0afc317d6455e5686ade2346dcb",
+    "payloads/info.json.jwt": "09f47596262ccc4c255ddee14976414c5e391700cc1c54369f922e98f4b920d3"
+  }
+}

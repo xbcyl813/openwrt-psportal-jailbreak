@@ -1,0 +1,382 @@
+'use strict';
+'require view';
+'require form';
+'require uci';
+'require fs';
+'require ui';
+
+return view.extend({
+	load: function() {
+		return Promise.all([
+			uci.load('psportal'),
+			uci.load('network').catch(function() { return null; }),
+			uci.load('dhcp').catch(function() { return null; }),
+			uci.load('switch2-block').catch(function() { return null; }),
+			fs.stat('/sbin/fw4').then(function() { return true; }).catch(function() {
+				return fs.stat('/usr/sbin/fw4').then(function() { return true; }).catch(function() { return false; });
+			})
+		]);
+	},
+
+	detectNetworkDefaults: function() {
+		var rawIp = uci.get('network', 'lan', 'ipaddr') || '';
+		if (Array.isArray(rawIp)) {
+			rawIp = rawIp[0] || '';
+		}
+		var lanIp = String(rawIp).trim().split(' ')[0].split('/')[0];
+		var prefix = '';
+		var spoofIp = '';
+
+		if (lanIp.split('.').length === 4) {
+			prefix = lanIp.split('.').slice(0, 3).join('.');
+			var sw2Installed = (uci.sections('switch2-block', 'global') || []).length > 0;
+			var sw2Ip = uci.get('switch2-block', 'global', 'spoof_ip') || '';
+			var used = [lanIp, sw2Ip];
+			var netSections = uci.sections('network');
+			for (var i = 0; i < netSections.length; i++) {
+				var ipaddr = netSections[i] && netSections[i].ipaddr;
+				if (Array.isArray(ipaddr)) ipaddr = ipaddr[0];
+				if (ipaddr) used.push(String(ipaddr).split(' ')[0].split('/')[0]);
+			}
+			/* Match psportal-setup: avoid .254 when switch2-block is installed */
+			var n = sw2Installed ? 253 : 254;
+			while (n >= 240) {
+				var cand = prefix + '.' + n;
+				if (used.indexOf(cand) === -1) {
+					spoofIp = cand;
+					break;
+				}
+				n--;
+			}
+		}
+
+		return { lanIp: lanIp, spoofIp: spoofIp, prefix: prefix };
+	},
+
+	getOptionRow: function(rootEl, optionName) {
+		if (!rootEl) return null;
+		var widget = rootEl.querySelector('[data-widget-id*="cbid.psportal.global.' + optionName + '"], [id*="cbid.psportal.global.' + optionName + '"]');
+		if (!widget) return null;
+		return widget.closest('.cbi-value') || widget.parentElement;
+	},
+
+	setRowInteractive: function(rowEl, active) {
+		if (!rowEl) return;
+		rowEl.style.opacity = active ? '1' : '0.48';
+		var controls = rowEl.querySelectorAll('input, select, textarea, button');
+		for (var i = 0; i < controls.length; i++) {
+			controls[i].disabled = !active;
+		}
+	},
+
+	setButtonDisabledState: function(btn, disabled) {
+		if (!btn) return;
+		btn.disabled = !!disabled;
+		if (disabled) {
+			btn.setAttribute('disabled', 'disabled');
+			btn.style.opacity = '0.5';
+			btn.style.cursor = 'not-allowed';
+		} else {
+			btn.removeAttribute('disabled');
+			btn.style.opacity = '';
+			btn.style.cursor = '';
+		}
+	},
+
+	hasUnsavedConfig: function(opts) {
+		var savedEnabled = uci.get('psportal', 'global', 'enabled') || '0';
+		var savedMac = uci.get('psportal', 'global', 'portal_mac') || '';
+		var savedLan = uci.get('psportal', 'global', 'lan_ip') || '';
+		var savedSpoof = uci.get('psportal', 'global', 'spoof_ip') || '';
+		var savedPortal = uci.get('psportal', 'global', 'portal_ip') || '';
+		var savedBlockWan = uci.get('psportal', 'global', 'block_wan') || '1';
+		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
+
+		var curEnabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : savedEnabled;
+		var curMac = opts.macOpt ? opts.macOpt.formvalue('global') : savedMac;
+		var curLan = opts.lanOpt ? opts.lanOpt.formvalue('global') : savedLan;
+		var curSpoof = opts.spoofOpt ? opts.spoofOpt.formvalue('global') : savedSpoof;
+		var curPortal = opts.portalOpt ? opts.portalOpt.formvalue('global') : savedPortal;
+		var curBlockWan = opts.blockWanOpt ? opts.blockWanOpt.formvalue('global') : savedBlockWan;
+		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
+
+		var changes = uci.changes();
+		var hasPending = changes && changes['psportal'] && Object.keys(changes['psportal']).length > 0;
+
+		return !!(
+			hasPending ||
+			curEnabled !== savedEnabled ||
+			curMac !== savedMac ||
+			curLan !== savedLan ||
+			curSpoof !== savedSpoof ||
+			curPortal !== savedPortal ||
+			curBlockWan !== savedBlockWan ||
+			curFwMode !== savedFwMode
+		);
+	},
+
+	syncUiState: function(rootEl, opts, isFw4) {
+		if (!rootEl) return;
+		var enabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : '0';
+		this.setRowInteractive(this.getOptionRow(rootEl, 'fw_mode'), isFw4);
+		var checkRow = this.getOptionRow(rootEl, '_check_btn');
+		if (checkRow) {
+			var canCheck = (enabled === '1') && !this.hasUnsavedConfig(opts);
+			var btns = checkRow.querySelectorAll('button, input[type="button"]');
+			for (var i = 0; i < btns.length; i++) {
+				this.setButtonDisabledState(btns[i], !canCheck);
+			}
+		}
+	},
+
+	showResultModal: function(title, text, isError) {
+		var pre = E('pre', {
+			'style': 'background:#f5f5f5; padding:10px 12px; border:1px solid #e3e3e3; border-radius:4px; ' +
+				'font-family:monospace; font-size:12px; line-height:1.5; max-height:360px; overflow-y:auto; ' +
+				'white-space:pre-wrap; word-break:break-all; margin-bottom:10px;'
+		}, text || '(no output)');
+
+		var modal = ui.showModal(title, [
+			E('div', {
+				'style': 'color:' + (isError ? '#d9534f' : '#2e7d32') + '; font-weight:bold; margin-bottom:8px;'
+			}, isError ? _('Execution failed - see details below') : _('Execution completed')),
+			pre,
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
+			])
+		]);
+		if (modal) {
+			modal.style.maxWidth = '860px';
+			modal.style.width = '92vw';
+		}
+	},
+
+	handleCheck: function(opts, isFw4) {
+		if (this.hasUnsavedConfig(opts)) {
+			ui.addNotification(null, E('p', _('Unsaved changes detected. Please click Save & Apply first.')), 'warning');
+			return;
+		}
+		if ((opts.enableOpt ? opts.enableOpt.formvalue('global') : '0') !== '1') {
+			ui.addNotification(null, E('p', _('Enable the plugin and click Save & Apply before running self-test.')), 'warning');
+			return;
+		}
+		ui.showModal(_('Running self-test...'), [
+			E('p', { 'class': 'spinning' }, _('Calling psportal-check to verify the DNS channel, server ports, shared services and WAN block...'))
+		]);
+		return fs.exec('/usr/bin/psportal-check', []).then(function(res) {
+			var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+			ui.hideModal();
+			this.showResultModal(_('Self-Test Results'), out, res && res.code !== 0);
+		}.bind(this)).catch(function(err) {
+			ui.hideModal();
+			ui.addNotification(null, E('p', _('Self-test execution failed: ') + (err.message || err)), 'error');
+		});
+	},
+
+	showErrorModal: function(message) {
+		ui.showModal(_('Configuration Error'), [
+			E('p', { 'style': 'font-weight:bold; font-size:14px; line-height:1.6;' }, message),
+			E('div', { 'class': 'right', 'style': 'margin-top: 15px;' }, [
+				E('button', { 'class': 'btn cbi-button-negative important', 'click': ui.hideModal }, _('Close'))
+			])
+		]);
+		return Promise.reject(new Error(message));
+	},
+
+	render: function(data) {
+		var self = this;
+		var isFw4 = data[4];
+		var netDefaults = this.detectNetworkDefaults();
+		var sw2Ip = uci.get('switch2-block', 'global', 'spoof_ip') || '';
+		var sw2Enabled = uci.get('switch2-block', 'global', 'enabled') || '0';
+		var m, s, o, renderedNode = null, optRefs = null;
+
+		var refreshState = function() {
+			if (renderedNode) self.syncUiState(renderedNode, optRefs, isFw4);
+		};
+
+		m = new form.Map('psportal', _('PS Portal Jailbreak'),
+			_('Provides an isolated DNS / HTTPS channel for PlayStation Portal to trigger the temporary-root flow, while keeping main LAN DNS, DHCP and LuCI working normally.'));
+
+		s = m.section(form.NamedSection, 'global', 'global', _('Settings'));
+		s.anonymous = true;
+
+		o = s.option(form.DummyValue, '_status', _('Environment Status'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			var fwHtml = isFw4
+				? '<span style="color:#5cb85c; font-weight:bold;">fw4 (nftables)</span>'
+				: '<span style="color:#f0ad4e; font-weight:bold;">fw3 (iptables) - /etc/firewall.user</span>';
+			var sw2Html = sw2Enabled === '1'
+				? '<span style="color:#5cb85c; font-weight:bold;">' + _('enabled') + '</span> (spoof_ip=' + (sw2Ip || '-') + ')'
+				: '<span style="color:#888888;">' + _('disabled') + '</span>';
+			return '<div style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
+				_('Firewall:') + ' ' + fwHtml + '<br/>' +
+				_('Switch 2 Blocker coexistence:') + ' ' + sw2Html +
+				'</div>';
+		};
+
+		o = s.option(form.Flag, 'enabled', _('Enable Plugin'),
+			_('Apply the dedicated DNS channel and MAC-based WAN block after saving. Disabling restores the original router configuration.'));
+		o.rmempty = false;
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var enableOpt = o;
+
+		o = s.option(form.Value, 'portal_mac', _('PS Portal MAC Address'),
+			_('Required. Use the Wi-Fi MAC when connected through an external Wi-Fi AP, or the base Ethernet MAC when docked.'));
+		o.datatype = 'macaddr';
+		o.placeholder = 'AA:BB:CC:DD:EE:FF';
+		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			var clean = String(value || '').trim().toUpperCase();
+			if (clean === '11:22:33:44:55:66') {
+				return _('Replace the example MAC with the real PS Portal MAC address.');
+			}
+			return true;
+		};
+		var macOpt = o;
+
+		o = s.option(form.Value, 'lan_ip', _('Router Main LAN IP'),
+			_('Used to narrow main dnsmasq and LuCI by listen IP. Auto-detected from the LAN interface.'));
+		o.datatype = 'ip4addr';
+		if (netDefaults.lanIp) {
+			o.default = netDefaults.lanIp;
+			o.placeholder = netDefaults.lanIp;
+		}
+		o.rmempty = false;
+		var lanOpt = o;
+
+		o = s.option(form.Value, 'spoof_ip', _('Dedicated DNS Channel IP'),
+			_('Same-subnet alias IP on br-lan serving DNS (53), SNTP (123), HTTP (80) and HTTPS (443) only to the PS Portal.'));
+		o.datatype = 'ip4addr';
+		if (netDefaults.spoofIp) {
+			o.default = netDefaults.spoofIp;
+			o.placeholder = netDefaults.spoofIp;
+		}
+		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			var lanVal = lanOpt.formvalue(section_id);
+			var clean = String(value || '').trim();
+			if (sw2Ip && clean === sw2Ip) {
+				return _('Conflicts with Switch 2 Blocker spoof_ip (%s). Choose another IP.').format(sw2Ip);
+			}
+			if (lanVal && clean === lanVal) {
+				return _('Dedicated DNS Channel IP cannot be identical to Router Main LAN IP.');
+			}
+			if (lanVal && clean && lanVal.split('.').slice(0, 3).join('.') !== clean.split('.').slice(0, 3).join('.')) {
+				return _('Must be in the same /24 subnet as Main LAN IP (%s.x).').format(lanVal.split('.').slice(0, 3).join('.'));
+			}
+			return true;
+		};
+		var spoofOpt = o;
+
+		o = s.option(form.Value, 'portal_ip', _('PS Portal Static IP (Optional)'),
+			_('Leave blank for dynamic DHCP assignment. If set, must be in the same subnet and not equal to the LAN or dedicated DNS IP.'));
+		o.datatype = 'ip4addr';
+		o.placeholder = netDefaults.prefix ? _('Auto-assign (e.g. %s.x)').format(netDefaults.prefix) : _('Auto-assign');
+		o.rmempty = true;
+		o.validate = function(section_id, value) {
+			var clean = String(value || '').trim();
+			if (!clean) return true;
+			var lanVal = lanOpt.formvalue(section_id);
+			var spoofVal = spoofOpt.formvalue(section_id);
+			if (clean === lanVal || clean === spoofVal) {
+				return _('Static IP cannot be identical to Main LAN IP or Dedicated DNS Channel IP.');
+			}
+			if (lanVal && lanVal.split('.').slice(0, 3).join('.') !== clean.split('.').slice(0, 3).join('.')) {
+				return _('Static IP must be in the same subnet as Main LAN IP (%s.x).').format(lanVal.split('.').slice(0, 3).join('.'));
+			}
+			return true;
+		};
+		var portalOpt = o;
+
+		o = s.option(form.Flag, 'block_wan', _('Block PS Portal from WAN via Firewall'),
+			_('MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved.'));
+		o.default = '1';
+		o.rmempty = false;
+		var blockWanOpt = o;
+
+		var fwModeOpt = null;
+		if (isFw4) {
+			o = s.option(form.ListValue, 'fw_mode', _('fw4 Firewall Rule Mode'),
+				_('Where to write the MAC-based WAN block rules under fw4. fw3 always uses /etc/firewall.user.'));
+			o.value('nftables_d', _('/etc/nftables.d/ native directory (Official OpenWrt)'));
+			o.value('firewall_user', _('/etc/firewall.user custom script'));
+			o.default = 'nftables_d';
+			o.rmempty = false;
+			fwModeOpt = o;
+		}
+
+		o = s.option(form.DummyValue, '_usage_note', _('How to Trigger'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div style="padding:8px 12px; background:#f6fbf7; border-left:4px solid #2e7d32; border-radius:4px; line-height:1.6;">' +
+				_('Connect PS Portal to this network, then open Settings -> System -> Software Update -> View details -> Jailbreak.') + '<br/>' +
+				_('After the temporary root completes, the Portal exposes root ADB on TCP port 5555; rebooting the Portal restores it.') +
+				'</div>';
+		};
+
+		o = s.option(form.Button, '_check_btn', _('Service Self-Test'),
+			_('Available only after the plugin is enabled and all changes have been applied.'));
+		o.inputtitle = _('Run Self-Test');
+		o.inputstyle = 'action';
+		o.onclick = L.bind(function() {
+			return this.handleCheck(optRefs, isFw4);
+		}, this);
+
+		optRefs = {
+			enableOpt: enableOpt,
+			macOpt: macOpt,
+			lanOpt: lanOpt,
+			spoofOpt: spoofOpt,
+			portalOpt: portalOpt,
+			blockWanOpt: blockWanOpt,
+			fwModeOpt: fwModeOpt
+		};
+
+		var origSaveApply = this.handleSaveApply;
+		this.handleSaveApply = function(ev, mode) {
+			var curEnabled = enableOpt.formvalue('global');
+			var curMac = String(macOpt.formvalue('global') || '').trim().toUpperCase();
+			var curSpoof = String(spoofOpt.formvalue('global') || '').trim();
+
+			if (curEnabled === '1') {
+				if (!curMac || curMac === '11:22:33:44:55:66') {
+					return self.showErrorModal(_('A valid PS Portal MAC address is required before enabling the plugin.'));
+				}
+				if (sw2Ip && curSpoof === sw2Ip) {
+					return self.showErrorModal(_('Dedicated DNS Channel IP conflicts with Switch 2 Blocker (%s).').format(sw2Ip));
+				}
+			}
+
+			return Promise.resolve(origSaveApply.call(self, ev, mode)).then(function() {
+				var cmd = curEnabled === '1' ? '/usr/bin/psportal-setup' : '/usr/bin/psportal-teardown';
+				ui.showModal(_('Applying settings...'), [
+					E('p', { 'class': 'spinning' }, _('Calling %s to apply network, DHCP and firewall settings...').format(cmd))
+				]);
+				return fs.exec(cmd, []).then(function(res) {
+					var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+					ui.hideModal();
+					if (res && res.code !== 0) {
+						ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
+					} else {
+						refreshState();
+						ui.addNotification(null, E('p', _('Settings applied successfully.')), 'info');
+					}
+				}).catch(function(err) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', _('Configuration command failed: ') + (err.message || err)), 'error');
+				});
+			});
+		};
+
+		return m.render().then(function(node) {
+			renderedNode = node;
+			refreshState();
+			node.addEventListener('change', function() {
+				setTimeout(refreshState, 0);
+			});
+			return node;
+		});
+	}
+});

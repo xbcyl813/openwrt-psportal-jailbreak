@@ -1,0 +1,2 @@
+# Keep committed files byte-exact (upstream assets and manifest.sha256 require LF).
+* -text

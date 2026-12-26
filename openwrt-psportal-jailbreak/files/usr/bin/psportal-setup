@@ -1,0 +1,600 @@
+#!/bin/sh
+# psportal-setup -- configure the dedicated DNS / HTTPS channel for PS Portal.
+#
+# Usage:
+#   psportal-setup [--mac XX:XX:XX:XX:XX:XX] [--spoof-ip IP] [--portal-ip IP] \
+#                  [--fw-mode nftables_d|firewall_user] [--no-block-wan]
+#
+# Settings are mandatory before enabling: without a valid portal_mac the setup
+# refuses to enable the service. Portal MAC is the Wi-Fi MAC when connected via
+# an external AP, or the base Ethernet MAC when docked.
+# Dependencies must be satisfied BEFORE installing this package by running the
+# standalone preinstall/psportal-deps script on the router.
+#
+# Topology (coexists with luci-app-switch2-block):
+#   br-lan alias interface 'pspp' -> spoof_ip/<lan-prefix>
+#   main dnsmasq / uHTTPd narrowed by listen IP (NEVER stopped), so other LAN
+#   clients and LuCI keep working; if switch2-block is active, shared settings
+#   are left untouched and only this plugin's own sections are managed.
+#   DHCP tag 'pspp_tag' bound to portal_mac -> option 6/42 = spoof_ip
+#   pspp_server.py binds spoof_ip:53/80/443/123 (forged JWT + trusted TLS)
+#   MAC-based fw3/fw4 forward/input DROP modeled on switch2-block block_wan
+#   completely blocks the Portal from WAN while LAN-side communication stays.
+
+set -e
+. /lib/functions.sh
+exec 9>/var/lock/psportal-jailbreak.lock
+flock -x 9
+
+CONF="psportal"
+ASSETS="/usr/share/psportal"
+STATE_DIR="/tmp/psportal"
+NFT_D_FILE="/etc/nftables.d/99-psportal-jailbreak.nft"
+FW_USER="/etc/firewall.user"
+FW_BEGIN="# BEGIN PS PORTAL JAILBREAK"
+FW_END="# END PS PORTAL JAILBREAK"
+
+log() { echo "[psportal-setup] $*"; logger -t "psportal-jailbreak" "$*"; }
+die() { echo "error: $*" >&2; exit 1; }
+
+# Deleting a non-existent UCI option/section returns 1 even with -q; under
+# set -e that silently aborts setup on a first-time or partially configured
+# router. These wrappers make cleanup idempotent.
+uci_delete() { command uci -q "delete" "$@" || :; }
+uci_del_list() { command uci -q "del_list" "$@" || :; }
+nft_delete() { command nft "delete" "$@" 2>/dev/null || :; }
+
+MAC=""
+SPOOF_IP_OPT=""
+PORTAL_IP_OPT=""
+FW_MODE_OPT=""
+BLOCK_WAN_OPT=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--mac)        MAC="$2";         shift 2 ;;
+		--spoof-ip)   SPOOF_IP_OPT="$2";shift 2 ;;
+		--portal-ip)  PORTAL_IP_OPT="$2";shift 2 ;;
+		--fw-mode)    FW_MODE_OPT="$2"; shift 2 ;;
+		--no-block-wan) BLOCK_WAN_OPT="0"; shift ;;
+		*) echo "usage: $0 [--mac XX:XX:XX:XX:XX:XX] [--spoof-ip IP] [--portal-ip IP] [--fw-mode nftables_d|firewall_user] [--no-block-wan]" >&2; exit 1 ;;
+	esac
+done
+
+# ------------------------------------------------------------ prerequisites --
+for f in "$ASSETS/pspp_server.py" "$ASSETS/server.pem" \
+	"$ASSETS/leaf_key.pem" "$ASSETS/info.json.jwt" \
+	"$ASSETS/www/index.html"; do
+	[ -f "$f" ] || die "missing installed asset: $f"
+done
+python3 -c 'import http.server, ssl, socketserver, urllib.parse' || \
+	die "python3 ssl/http modules unavailable; run preinstall/psportal-deps before installing this package"
+
+is_fw4() {
+	[ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1
+}
+
+switch2_active() {
+	[ "$(uci -q get switch2-block.global.enabled 2>/dev/null || :)" = "1" ] && return 0
+	return 1
+}
+SW2_ACTIVE=0
+if switch2_active; then SW2_ACTIVE=1; fi
+
+normalize_mac() {
+	echo "$1" | tr 'a-f-' 'A-F:' | tr -d ' '
+}
+
+valid_mac() {
+	echo "$1" | grep -Eq '^([0-9A-F][0-9A-F]:){5}[0-9A-F][0-9A-F]$'
+}
+
+if [ -z "$MAC" ]; then
+	MAC=$(normalize_mac "$(uci -q get "${CONF}.global.portal_mac" 2>/dev/null || :)")
+fi
+MAC=$(normalize_mac "$MAC")
+valid_mac "$MAC" || die "portal_mac is required and must be XX:XX:XX:XX:XX:XX.
+Configure first:  uci set ${CONF}.global.portal_mac='XX:XX:XX:XX:XX:XX'; uci commit ${CONF}
+Or run:           psportal-setup --mac XX:XX:XX:XX:XX:XX"
+
+YEAR="$(date +%Y)"
+if [ "$YEAR" -lt 2026 ] || [ "$YEAR" -gt 2035 ]; then
+	log "WARNING: router clock is $(date -u); sync NTP or TLS validation may fail"
+	logger -t "psportal-jailbreak" "WARNING: unsynced clock $(date -u)"
+fi
+
+# ------------------------------------------------------------- UCI helpers ---
+uci_list_get() {
+	uci -q -d '
+' get "$1.$2.$3" 2>/dev/null || :
+}
+
+uci_list_has() {
+	local cfg="$1" sec="$2" opt="$3" want="$4" item x
+	item=$(uci_list_get "$cfg" "$sec" "$opt")
+	OLD_IFS="$IFS"
+	IFS='
+'
+	for x in $item; do
+		[ "$x" = "$want" ] && { IFS="$OLD_IFS"; return 0; }
+	done
+	IFS="$OLD_IFS"
+	return 1
+}
+
+uci_list_add_unique() {
+	uci_list_has "$1" "$2" "$3" "$4" && return 1
+	uci add_list "$1.$2.$3=$4"
+	return 0
+}
+
+get_main_dns_sec() {
+	if uci -q get dhcp.main_dns >/dev/null 2>&1; then
+		echo "main_dns"
+	elif uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+		echo "@dnsmasq[0]"
+	else
+		uci set dhcp.main_dns='dnsmasq'
+		echo "main_dns"
+	fi
+}
+
+get_main_uhttpd_sec() {
+	if uci -q get uhttpd.main >/dev/null 2>&1; then
+		echo "main"
+	elif uci -q get uhttpd.@uhttpd[0] >/dev/null 2>&1; then
+		echo "@uhttpd[0]"
+	else
+		echo "main"
+	fi
+}
+
+detect_lan_ip() {
+	local ip
+	ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | awk -F'/' '{print $1}')
+	[ -z "$ip" ] && ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d'/' -f1 | head -n1)
+	echo "$ip"
+}
+
+detect_lan_prefix_len() {
+	local raw_ip cidr plen
+	raw_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}')
+	cidr=$(echo "$raw_ip" | awk -F'/' '{print $2}')
+	case "$cidr" in
+		''|*[!0-9]*) plen=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d'/' -f2 | head -n1) ;;
+		*) plen="$cidr" ;;
+	esac
+	if [ -z "$plen" ] || [ "$plen" -lt 8 ] || [ "$plen" -gt 30 ]; then
+		plen="24"
+	fi
+	echo "$plen"
+}
+
+# Pick an unused same-subnet alias IP, explicitly avoiding switch2-block's
+# spoof IP and any address already configured on the router.
+derive_spoof_ip() {
+	local lan_ip="$1" prefix n cand sw2_ip sw2_installed=0 used
+	prefix=$(echo "$lan_ip" | awk -F'.' '{print $1"."$2"."$3}')
+	sw2_ip=$(uci -q get switch2-block.global.spoof_ip 2>/dev/null || :)
+	[ -f /etc/config/switch2-block ] && sw2_installed=1
+	used="$lan_ip $sw2_ip"
+	used="$used $(uci -q show network 2>/dev/null | awk -F"'" '/\.ipaddr=/{print $2}' | awk -F'/' '{print $1}')"
+	used="$used $(ip -4 addr show 2>/dev/null | awk '/inet / {print $2}' | cut -d'/' -f1)"
+	# switch2-block prefers .254 too; skip it whenever that package is installed
+	# so a cold boot with both plugins enabled cannot collide on the same IP.
+	if [ "$sw2_installed" = "1" ]; then
+		n=253
+	else
+		n=254
+	fi
+	while [ "$n" -ge 240 ]; do
+		cand="${prefix}.${n}"
+		case " $used " in
+			*" $cand "*) n=$((n - 1)); continue ;;
+		esac
+		echo "$cand"
+		return 0
+	done
+	return 1
+}
+
+LAN_IP=$(detect_lan_ip)
+[ -n "$LAN_IP" ] || die "cannot detect LAN IP (network.lan.ipaddr / br-lan)"
+PLEN=$(detect_lan_prefix_len)
+
+SPOOF_IP="${SPOOF_IP_OPT:-$(uci -q get "${CONF}.global.spoof_ip" 2>/dev/null || :)}"
+if [ -z "$SPOOF_IP" ]; then
+	SPOOF_IP=$(derive_spoof_ip "$LAN_IP") || die "no free same-subnet alias IP found"
+fi
+SW2_SPOOF=$(uci -q get switch2-block.global.spoof_ip 2>/dev/null || :)
+[ -n "$SW2_SPOOF" ] && [ "$SPOOF_IP" = "$SW2_SPOOF" ] && \
+	die "spoof_ip $SPOOF_IP conflicts with switch2-block.global.spoof_ip; choose another with --spoof-ip"
+
+FW_MODE="${FW_MODE_OPT:-$(uci -q get "${CONF}.global.fw_mode" 2>/dev/null || :)}"
+[ -n "$FW_MODE" ] || FW_MODE="nftables_d"
+case "$FW_MODE" in
+	nftables_d|firewall_user) ;;
+	*) die "invalid fw_mode: $FW_MODE (expected nftables_d|firewall_user)" ;;
+esac
+BLOCK_WAN="${BLOCK_WAN_OPT:-$(uci -q get "${CONF}.global.block_wan" 2>/dev/null || :)}"
+[ -n "$BLOCK_WAN" ] || BLOCK_WAN="1"
+PORTAL_IP="${PORTAL_IP_OPT:-$(uci -q get "${CONF}.global.portal_ip" 2>/dev/null || :)}"
+
+# ----------------------------------------------------------------- cleanup ---
+delete_pspp_dhcp_host() {
+	local sec="$1" tag
+	config_get tag "$sec" tag ""
+	if [ "$tag" = "pspp_tag" ]; then
+		uci_delete "dhcp.$sec"
+	fi
+}
+
+cleanup_firewall() {
+	if [ -f "$FW_USER" ]; then
+		if grep -q "^$FW_BEGIN$" "$FW_USER" && grep -q "^$FW_END$" "$FW_USER"; then
+			sed -i "/^$FW_BEGIN$/,/^$FW_END$/d" "$FW_USER"
+		fi
+		sed -i '/Block_PSPortal_IPv6_Input/d; /Block_PSPortal_All_Forward/d' "$FW_USER"
+	fi
+	uci_delete firewall.psportal_fw_user
+	uci commit firewall
+	rm -f "$NFT_D_FILE"
+	if is_fw4; then
+		for chain in input forward; do
+			local handles
+			handles=$(nft -a list chain inet fw4 "$chain" 2>/dev/null | grep "Block_PSPortal_" | awk '{print $NF}')
+			for h in $handles; do
+				nft_delete rule inet fw4 "$chain" handle "$h"
+			done
+		done
+		nft_delete chain inet fw4 psportal_block_input 2>/dev/null
+		nft_delete chain inet fw4 psportal_block_forward 2>/dev/null
+	else
+		if command -v ip6tables >/dev/null 2>&1; then
+			ip6tables -S INPUT 2>/dev/null | grep "Block_PSPortal_IPv6_Input" | sed 's/^-A /-D /' | while read -r rule; do ip6tables $rule 2>/dev/null; done
+		fi
+		if command -v iptables >/dev/null 2>&1; then
+			iptables -S FORWARD 2>/dev/null | grep "Block_PSPortal_All_Forward" | sed 's/^-A /-D /' | while read -r rule; do iptables $rule 2>/dev/null; done
+		fi
+	fi
+}
+
+cleanup_uhttpd() {
+	local sec orig_list orig_https orig_redir old_ifs="$IFS"
+	sec=$(get_main_uhttpd_sec)
+	uci_delete uhttpd.psportal_ctest
+	[ "$SW2_ACTIVE" = "1" ] && return 0
+	if [ "$(uci -q get "uhttpd.${sec}._pspp_managed")" = "1" ]; then
+		orig_list=$(uci_list_get uhttpd "$sec" _pspp_orig_listen_http)
+		orig_https=$(uci_list_get uhttpd "$sec" _pspp_orig_listen_https)
+		orig_redir=$(uci -q get "uhttpd.${sec}._pspp_orig_redirect_https" || :)
+		uci_delete "uhttpd.${sec}.listen_http"
+		if [ -n "$orig_list" ]; then
+			IFS='
+'
+			for item in $orig_list; do [ -n "$item" ] && uci add_list "uhttpd.${sec}.listen_http=$item"; done
+			IFS="$old_ifs"
+		else
+			uci add_list "uhttpd.${sec}.listen_http=0.0.0.0:80"
+		fi
+		uci_delete "uhttpd.${sec}.listen_https"
+		if [ -n "$orig_https" ]; then
+			IFS='
+'
+			for item in $orig_https; do [ -n "$item" ] && uci add_list "uhttpd.${sec}.listen_https=$item"; done
+			IFS="$old_ifs"
+		fi
+		if [ -n "$orig_redir" ]; then
+			uci set "uhttpd.${sec}.redirect_https=$orig_redir"
+		else
+			uci_delete "uhttpd.${sec}.redirect_https"
+		fi
+		uci_delete "uhttpd.${sec}._pspp_orig_listen_http"
+		uci_delete "uhttpd.${sec}._pspp_orig_listen_https"
+		uci_delete "uhttpd.${sec}._pspp_orig_redirect_https"
+		uci_delete "uhttpd.${sec}._pspp_managed"
+	fi
+	uci commit uhttpd
+}
+
+cleanup_dhcp() {
+	local sec orig_list orig_iface orig_bind old_ifs="$IFS"
+	uci_delete dhcp.pspp_tag
+	config_load dhcp
+	config_foreach delete_pspp_dhcp_host host
+	[ "$SW2_ACTIVE" = "1" ] && { uci commit dhcp; return 0; }
+	sec=$(get_main_dns_sec)
+	if [ "$(uci -q get "dhcp.${sec}._pspp_managed")" = "1" ]; then
+		orig_list=$(uci_list_get dhcp "$sec" _pspp_orig_listen_address)
+		orig_iface=$(uci_list_get dhcp "$sec" _pspp_orig_interface)
+		orig_bind=$(uci -q get "dhcp.${sec}._pspp_orig_bind_interfaces" || :)
+		uci_delete "dhcp.${sec}.listen_address"
+		if [ -n "$orig_list" ]; then
+			IFS='
+'
+			for item in $orig_list; do [ -n "$item" ] && uci add_list "dhcp.${sec}.listen_address=$item"; done
+			IFS="$old_ifs"
+		fi
+		uci_delete "dhcp.${sec}.interface"
+		if [ -n "$orig_iface" ]; then
+			IFS='
+'
+			for item in $orig_iface; do [ -n "$item" ] && uci add_list "dhcp.${sec}.interface=$item"; done
+			IFS="$old_ifs"
+		fi
+		if [ -n "$orig_bind" ]; then
+			uci set "dhcp.${sec}.bind_interfaces=$orig_bind"
+		else
+			uci_delete "dhcp.${sec}.bind_interfaces"
+		fi
+		uci_delete "dhcp.${sec}._pspp_orig_listen_address"
+		uci_delete "dhcp.${sec}._pspp_orig_interface"
+		uci_delete "dhcp.${sec}._pspp_orig_bind_interfaces"
+		uci_delete "dhcp.${sec}._pspp_managed"
+	fi
+	if [ "$(uci -q get dhcp.lan._pspp_instance_managed)" = "1" ]; then
+		uci_delete dhcp.lan.instance
+		uci_delete dhcp.lan._pspp_instance_managed
+	fi
+	uci commit dhcp
+}
+
+cleanup_network() {
+	local i=0
+	config_load firewall
+	while uci -q get "firewall.@zone[$i]" >/dev/null; do
+		uci_del_list "firewall.@zone[$i].network=pspp"
+		i=$((i + 1))
+	done
+	uci_delete network.pspp
+	uci commit network
+	uci commit firewall
+}
+
+cleanup_firewall
+cleanup_uhttpd
+cleanup_dhcp
+cleanup_network
+
+# ------------------------------------------------------------------- apply ---
+apply_network() {
+	uci_delete network.pspp
+	uci set network.pspp='interface'
+	uci set network.pspp.proto='static'
+	uci set network.pspp.device='br-lan'
+	uci_delete network.pspp.ipaddr
+	uci add_list "network.pspp.ipaddr=${SPOOF_IP}/${PLEN}"
+	uci commit network
+
+	local i=0 found=0
+	while uci -q get "firewall.@zone[$i]" >/dev/null; do
+		if [ "$(uci -q get "firewall.@zone[$i].name")" = "lan" ]; then
+			uci_list_add_unique firewall "@zone[$i]" network 'pspp' || true
+			found=1
+		fi
+		i=$((i + 1))
+	done
+	[ "$found" = 1 ] || log "WARNING: no lan firewall zone found"
+	uci commit firewall
+}
+
+apply_dhcp() {
+	local sec old_ifs="$IFS" orig_list orig_iface orig_bind hsec
+	sec=$(get_main_dns_sec)
+
+	# Narrow the MAIN dnsmasq by listen IP only (never port=0, never stop it).
+	# When switch2-block is active it already narrowed the shared instance;
+	# we only add unique entries and never undo its settings.
+	if [ "$SW2_ACTIVE" != "1" ]; then
+		if [ "$(uci -q get "dhcp.${sec}._pspp_managed")" != "1" ]; then
+			orig_list=$(uci_list_get dhcp "$sec" listen_address)
+			orig_iface=$(uci_list_get dhcp "$sec" interface)
+			orig_bind=$(uci -q get "dhcp.${sec}.bind_interfaces" || :)
+			uci_delete "dhcp.${sec}._pspp_orig_listen_address"
+			[ -n "$orig_list" ] && { IFS='
+'; for item in $orig_list; do uci add_list "dhcp.${sec}._pspp_orig_listen_address=$item"; done; IFS="$old_ifs"; }
+			uci_delete "dhcp.${sec}._pspp_orig_interface"
+			[ -n "$orig_iface" ] && { IFS='
+'; for item in $orig_iface; do uci add_list "dhcp.${sec}._pspp_orig_interface=$item"; done; IFS="$old_ifs"; }
+			[ -n "$orig_bind" ] && uci set "dhcp.${sec}._pspp_orig_bind_interfaces=$orig_bind"
+			uci set "dhcp.${sec}._pspp_managed=1"
+		fi
+		uci_delete "dhcp.${sec}.listen_address"
+		uci add_list "dhcp.${sec}.listen_address=$LAN_IP"
+		uci add_list "dhcp.${sec}.listen_address=127.0.0.1"
+		uci_delete "dhcp.${sec}.interface"
+		uci add_list "dhcp.${sec}.interface=loopback"
+		uci set "dhcp.${sec}.bind_interfaces=1"
+	else
+		uci_list_add_unique dhcp "$sec" listen_address "$LAN_IP" || true
+		uci_list_add_unique dhcp "$sec" listen_address '127.0.0.1' || true
+		uci_list_add_unique dhcp "$sec" interface 'loopback' || true
+		uci set "dhcp.${sec}.bind_interfaces=1"
+	fi
+
+	if [ -z "$(uci -q get dhcp.lan.instance)" ]; then
+		uci set dhcp.lan.instance="$sec"
+		uci set dhcp.lan._pspp_instance_managed='1'
+	fi
+
+	# Dedicated DNS/NTP channel for the Portal MAC only. No option 3 override:
+	# the Portal still has a gateway for LAN-side communication.
+	uci_delete dhcp.pspp_tag
+	uci set dhcp.pspp_tag='tag'
+	uci_delete dhcp.pspp_tag.dhcp_option
+	uci add_list dhcp.pspp_tag.dhcp_option="6,${SPOOF_IP}"
+	uci add_list dhcp.pspp_tag.dhcp_option="42,${SPOOF_IP}"
+
+	hsec=$(uci add dhcp host)
+	uci set "dhcp.$hsec.name=PSPortal"
+	uci set "dhcp.$hsec.mac=$MAC"
+	uci set "dhcp.$hsec.dns=1"
+	uci set "dhcp.$hsec.tag=pspp_tag"
+	[ -n "$PORTAL_IP" ] && uci set "dhcp.$hsec.ip=$PORTAL_IP"
+	uci commit dhcp
+}
+
+apply_uhttpd() {
+	local sec orig_list orig_https orig_redir old_ifs="$IFS"
+	sec=$(get_main_uhttpd_sec)
+
+	# Narrow main uHTTPd by listen IP only (LuCI stays up). In switch2-block
+	# coexistence mode its narrowing is already in place; do not undo it.
+	if [ "$SW2_ACTIVE" != "1" ]; then
+		if [ "$(uci -q get "uhttpd.${sec}._pspp_managed")" != "1" ]; then
+			orig_list=$(uci_list_get uhttpd "$sec" listen_http)
+			orig_https=$(uci_list_get uhttpd "$sec" listen_https)
+			orig_redir=$(uci -q get "uhttpd.${sec}.redirect_https" || :)
+			uci_delete "uhttpd.${sec}._pspp_orig_listen_http"
+			[ -n "$orig_list" ] && { IFS='
+'; for item in $orig_list; do uci add_list "uhttpd.${sec}._pspp_orig_listen_http=$item"; done; IFS="$old_ifs"; }
+			uci_delete "uhttpd.${sec}._pspp_orig_listen_https"
+			[ -n "$orig_https" ] && { IFS='
+'; for item in $orig_https; do uci add_list "uhttpd.${sec}._pspp_orig_listen_https=$item"; done; IFS="$old_ifs"; }
+			[ -n "$orig_redir" ] && uci set "uhttpd.${sec}._pspp_orig_redirect_https=$orig_redir"
+			uci set "uhttpd.${sec}._pspp_managed=1"
+		fi
+		uci_delete "uhttpd.${sec}.listen_http"
+		uci add_list "uhttpd.${sec}.listen_http=${LAN_IP}:80"
+		uci add_list "uhttpd.${sec}.listen_http=127.0.0.1:80"
+		uci_delete "uhttpd.${sec}.listen_https"
+		if [ -n "$(uci_list_get uhttpd "$sec" _pspp_orig_listen_https)" ]; then
+			uci add_list "uhttpd.${sec}.listen_https=${LAN_IP}:443"
+			uci add_list "uhttpd.${sec}.listen_https=127.0.0.1:443"
+		fi
+		uci set "uhttpd.${sec}.redirect_https=0"
+	else
+		uci_list_add_unique uhttpd "$sec" listen_http "${LAN_IP}:80" || true
+		uci_list_add_unique uhttpd "$sec" listen_http '127.0.0.1:80' || true
+		# switch2-block narrows listen_http only; uHTTPd may still hold 0.0.0.0:443
+		# and block pspp_server.py from binding spoof_ip:443. Narrow wildcards only.
+		https_list=$(uci_list_get uhttpd "$sec" listen_https)
+		case "$https_list" in
+			*'0.0.0.0:443'*|*'[::]:443'*)
+				uci_delete "uhttpd.${sec}.listen_https"
+				uci add_list "uhttpd.${sec}.listen_https=${LAN_IP}:443"
+				uci add_list "uhttpd.${sec}.listen_https=127.0.0.1:443"
+				;;
+		esac
+		uci set "uhttpd.${sec}.redirect_https=0"
+	fi
+	uci commit uhttpd
+}
+
+ensure_fw_user_include() {
+	local is_fw4_flag="$1" has_user_inc=0 i=0
+	while uci -q get "firewall.@include[$i]" >/dev/null; do
+		if [ "$(uci -q get "firewall.@include[$i].path")" = "$FW_USER" ]; then
+			has_user_inc=1
+			uci set "firewall.@include[$i].enabled=1"
+			[ "$is_fw4_flag" = "1" ] && uci set "firewall.@include[$i].fw4_compatible=1"
+			break
+		fi
+		i=$((i + 1))
+	done
+	if [ "$has_user_inc" -eq 0 ]; then
+		uci set firewall.psportal_fw_user='include'
+		uci set firewall.psportal_fw_user.type='script'
+		uci set firewall.psportal_fw_user.path="$FW_USER"
+		[ "$is_fw4_flag" = "1" ] && uci set firewall.psportal_fw_user.fw4_compatible='1'
+		uci set firewall.psportal_fw_user.enabled='1'
+	fi
+	uci commit firewall
+}
+
+apply_firewall() {
+	[ "$BLOCK_WAN" = "1" ] || { log "block_wan=0: skipping WAN block rules"; return 0; }
+	if is_fw4; then
+		if [ "$FW_MODE" = "nftables_d" ]; then
+			log "Using fw4 + native /etc/nftables.d/ mode (MAC $MAC)"
+			mkdir -p /etc/nftables.d
+			{
+				echo "chain psportal_block_input {"
+				echo "	type filter hook input priority filter - 5; policy accept;"
+				echo "	ether saddr $MAC ip6 nexthdr icmpv6 counter drop comment \"Block_PSPortal_IPv6_Input\""
+				echo "}"
+				echo ""
+				echo "chain psportal_block_forward {"
+				echo "	type filter hook forward priority filter - 5; policy accept;"
+				echo "	ether saddr $MAC counter drop comment \"Block_PSPortal_All_Forward\""
+				echo "}"
+			} > "$NFT_D_FILE"
+		else
+			log "Using fw4 + /etc/firewall.user mode (MAC $MAC)"
+			ensure_fw_user_include "1"
+			[ ! -f "$FW_USER" ] && touch "$FW_USER"
+			{
+				echo "$FW_BEGIN"
+				echo "nft insert rule inet fw4 input ether saddr $MAC ip6 nexthdr icmpv6 counter drop comment \"Block_PSPortal_IPv6_Input\""
+				echo "nft insert rule inet fw4 forward ether saddr $MAC counter drop comment \"Block_PSPortal_All_Forward\""
+				echo "$FW_END"
+			} >> "$FW_USER"
+		fi
+	else
+		log "Using fw3 (iptables/ip6tables) + /etc/firewall.user mode (MAC $MAC)"
+		ensure_fw_user_include "0"
+		[ ! -f "$FW_USER" ] && touch "$FW_USER"
+		{
+			echo "$FW_BEGIN"
+			echo "command -v ip6tables >/dev/null 2>&1 && ip6tables -I INPUT -m mac --mac-source $MAC -p ipv6-icmp -m comment --comment \"Block_PSPortal_IPv6_Input\" -j DROP"
+			echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -m comment --comment \"Block_PSPortal_All_Forward\" -j DROP"
+			echo "$FW_END"
+		} >> "$FW_USER"
+	fi
+}
+
+inject_nft_fallback() {
+	if is_fw4 && [ "$1" = "nftables_d" ] && [ -s "$NFT_D_FILE" ]; then
+		if ! nft list table inet fw4 2>/dev/null | grep -q "psportal_block_forward"; then
+			log "fw4 did not auto-include $NFT_D_FILE, injecting manually into inet fw4"
+			nft_delete chain inet fw4 psportal_block_input 2>/dev/null
+			nft_delete chain inet fw4 psportal_block_forward 2>/dev/null
+			{
+				echo "table inet fw4 {"
+				cat "$NFT_D_FILE"
+				echo "}"
+			} | nft -f - 2>/dev/null || :
+		fi
+	fi
+}
+
+reload_proxy_fw() {
+	[ -x /usr/share/shadowsocksr/firewall.include ] && /usr/share/shadowsocksr/firewall.include >/dev/null 2>&1 || :
+	[ -x /usr/share/passwall/firewall.include ] && /usr/share/passwall/firewall.include >/dev/null 2>&1 || :
+	[ -x /usr/share/passwall2/firewall.include ] && /usr/share/passwall2/firewall.include >/dev/null 2>&1 || :
+	return 0
+}
+
+log "Applying PS Portal DNS channel (LAN: $LAN_IP/$PLEN, Spoof: $SPOOF_IP, MAC: $MAC, block_wan: $BLOCK_WAN, fw_mode: $FW_MODE, switch2_coexist: $SW2_ACTIVE)"
+uci set "${CONF}.global.portal_mac=$MAC"
+uci set "${CONF}.global.lan_ip=$LAN_IP"
+uci set "${CONF}.global.spoof_ip=$SPOOF_IP"
+uci_delete "${CONF}.global.portal_ip"
+[ -n "$PORTAL_IP" ] && uci set "${CONF}.global.portal_ip=$PORTAL_IP"
+uci set "${CONF}.global.fw_mode=$FW_MODE"
+uci set "${CONF}.global.block_wan=$BLOCK_WAN"
+uci commit "$CONF"
+
+apply_network
+apply_dhcp
+apply_uhttpd
+apply_firewall
+
+if ! ifstatus pspp 2>/dev/null | grep -q '"up": true'; then
+	ifup pspp >/dev/null 2>&1 || true
+fi
+sleep 1
+/etc/init.d/dnsmasq restart
+/etc/init.d/uhttpd restart
+/etc/init.d/firewall restart
+inject_nft_fallback "$FW_MODE"
+reload_proxy_fw
+
+# Only enable after everything else succeeded.
+uci set "${CONF}.global.enabled=1"
+uci commit "$CONF"
+/etc/init.d/openwrt-psportal-jailbreak enable
+/etc/init.d/openwrt-psportal-jailbreak restart
+
+log "Done. On Portal: Settings -> System -> Software Update -> View details -> Jailbreak."
+log "Diagnostics: psportal-check | logread -f | tail -f $STATE_DIR/access.log"

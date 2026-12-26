@@ -1,0 +1,202 @@
+#!/bin/sh
+# psportal-teardown -- undo psportal-setup and restore shared OpenWrt services.
+# Only removes this plugin's own sections/markers; if luci-app-switch2-block is
+# enabled, its shared dnsmasq/uHTTPd narrowing and firewall rules are preserved.
+set -e
+. /lib/functions.sh
+exec 9>/var/lock/psportal-jailbreak.lock
+flock -x 9
+
+CONF="psportal"
+NFT_D_FILE="/etc/nftables.d/99-psportal-jailbreak.nft"
+FW_USER="/etc/firewall.user"
+FW_BEGIN="# BEGIN PS PORTAL JAILBREAK"
+FW_END="# END PS PORTAL JAILBREAK"
+
+log() { echo "[psportal-teardown] $*"; }
+
+# Deleting a non-existent UCI option/section returns 1 even with -q; under
+# set -e that silently aborts teardown. Keep cleanup idempotent.
+uci_delete() { command uci -q "delete" "$@" || :; }
+uci_del_list() { command uci -q "del_list" "$@" || :; }
+nft_delete() { command nft "delete" "$@" 2>/dev/null || :; }
+
+is_fw4() {
+	[ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1
+}
+
+switch2_active() {
+	[ "$(uci -q get switch2-block.global.enabled 2>/dev/null || :)" = "1" ] && return 0
+	return 1
+}
+SW2_ACTIVE=0
+if switch2_active; then SW2_ACTIVE=1; fi
+
+uci_list_get() {
+	uci -q -d '
+' get "$1.$2.$3" 2>/dev/null || :
+}
+
+get_main_dns_sec() {
+	if uci -q get dhcp.main_dns >/dev/null 2>&1; then
+		echo "main_dns"
+	elif uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+		echo "@dnsmasq[0]"
+	fi
+}
+
+get_main_uhttpd_sec() {
+	if uci -q get uhttpd.main >/dev/null 2>&1; then
+		echo "main"
+	elif uci -q get uhttpd.@uhttpd[0] >/dev/null 2>&1; then
+		echo "@uhttpd[0]"
+	fi
+}
+
+delete_pspp_dhcp_host() {
+	local sec="$1" tag
+	config_get tag "$sec" tag ""
+	if [ "$tag" = "pspp_tag" ]; then
+		uci_delete "dhcp.$sec"
+	fi
+}
+
+cleanup_firewall() {
+	if [ -f "$FW_USER" ]; then
+		if grep -q "^$FW_BEGIN$" "$FW_USER" && grep -q "^$FW_END$" "$FW_USER"; then
+			sed -i "/^$FW_BEGIN$/,/^$FW_END$/d" "$FW_USER"
+		fi
+		sed -i '/Block_PSPortal_IPv6_Input/d; /Block_PSPortal_All_Forward/d' "$FW_USER"
+	fi
+	uci_delete firewall.psportal_fw_user
+	uci commit firewall
+	rm -f "$NFT_D_FILE"
+	if is_fw4; then
+		for chain in input forward; do
+			local handles
+			handles=$(nft -a list chain inet fw4 "$chain" 2>/dev/null | grep "Block_PSPortal_" | awk '{print $NF}')
+			for h in $handles; do
+				nft_delete rule inet fw4 "$chain" handle "$h"
+			done
+		done
+		nft_delete chain inet fw4 psportal_block_input 2>/dev/null
+		nft_delete chain inet fw4 psportal_block_forward 2>/dev/null
+	else
+		if command -v ip6tables >/dev/null 2>&1; then
+			ip6tables -S INPUT 2>/dev/null | grep "Block_PSPortal_IPv6_Input" | sed 's/^-A /-D /' | while read -r rule; do ip6tables $rule 2>/dev/null; done
+		fi
+		if command -v iptables >/dev/null 2>&1; then
+			iptables -S FORWARD 2>/dev/null | grep "Block_PSPortal_All_Forward" | sed 's/^-A /-D /' | while read -r rule; do iptables $rule 2>/dev/null; done
+		fi
+	fi
+}
+
+cleanup_uhttpd() {
+	local sec orig_list orig_https orig_redir old_ifs="$IFS"
+	sec=$(get_main_uhttpd_sec)
+	[ "$SW2_ACTIVE" = "1" ] && return 0
+	[ -n "$sec" ] || return 0
+	if [ "$(uci -q get "uhttpd.${sec}._pspp_managed")" = "1" ]; then
+		orig_list=$(uci_list_get uhttpd "$sec" _pspp_orig_listen_http)
+		orig_https=$(uci_list_get uhttpd "$sec" _pspp_orig_listen_https)
+		orig_redir=$(uci -q get "uhttpd.${sec}._pspp_orig_redirect_https" || :)
+		uci_delete "uhttpd.${sec}.listen_http"
+		if [ -n "$orig_list" ]; then
+			IFS='
+'
+			for item in $orig_list; do [ -n "$item" ] && uci add_list "uhttpd.${sec}.listen_http=$item"; done
+			IFS="$old_ifs"
+		else
+			uci add_list "uhttpd.${sec}.listen_http=0.0.0.0:80"
+		fi
+		uci_delete "uhttpd.${sec}.listen_https"
+		if [ -n "$orig_https" ]; then
+			IFS='
+'
+			for item in $orig_https; do [ -n "$item" ] && uci add_list "uhttpd.${sec}.listen_https=$item"; done
+			IFS="$old_ifs"
+		fi
+		if [ -n "$orig_redir" ]; then
+			uci set "uhttpd.${sec}.redirect_https=$orig_redir"
+		else
+			uci_delete "uhttpd.${sec}.redirect_https"
+		fi
+		uci_delete "uhttpd.${sec}._pspp_orig_listen_http"
+		uci_delete "uhttpd.${sec}._pspp_orig_listen_https"
+		uci_delete "uhttpd.${sec}._pspp_orig_redirect_https"
+		uci_delete "uhttpd.${sec}._pspp_managed"
+	fi
+	uci commit uhttpd
+}
+
+cleanup_dhcp() {
+	local sec orig_list orig_iface orig_bind old_ifs="$IFS"
+	uci_delete dhcp.pspp_tag
+	config_load dhcp
+	config_foreach delete_pspp_dhcp_host host
+	[ "$SW2_ACTIVE" = "1" ] && { uci commit dhcp; return 0; }
+	sec=$(get_main_dns_sec)
+	[ -n "$sec" ] || return 0
+	if [ "$(uci -q get "dhcp.${sec}._pspp_managed")" = "1" ]; then
+		orig_list=$(uci_list_get dhcp "$sec" _pspp_orig_listen_address)
+		orig_iface=$(uci_list_get dhcp "$sec" _pspp_orig_interface)
+		orig_bind=$(uci -q get "dhcp.${sec}._pspp_orig_bind_interfaces" || :)
+		uci_delete "dhcp.${sec}.listen_address"
+		if [ -n "$orig_list" ]; then
+			IFS='
+'
+			for item in $orig_list; do [ -n "$item" ] && uci add_list "dhcp.${sec}.listen_address=$item"; done
+			IFS="$old_ifs"
+		fi
+		uci_delete "dhcp.${sec}.interface"
+		if [ -n "$orig_iface" ]; then
+			IFS='
+'
+			for item in $orig_iface; do [ -n "$item" ] && uci add_list "dhcp.${sec}.interface=$item"; done
+			IFS="$old_ifs"
+		fi
+		if [ -n "$orig_bind" ]; then
+			uci set "dhcp.${sec}.bind_interfaces=$orig_bind"
+		else
+			uci_delete "dhcp.${sec}.bind_interfaces"
+		fi
+		uci_delete "dhcp.${sec}._pspp_orig_listen_address"
+		uci_delete "dhcp.${sec}._pspp_orig_interface"
+		uci_delete "dhcp.${sec}._pspp_orig_bind_interfaces"
+		uci_delete "dhcp.${sec}._pspp_managed"
+	fi
+	if [ "$(uci -q get dhcp.lan._pspp_instance_managed)" = "1" ]; then
+		uci_delete dhcp.lan.instance
+		uci_delete dhcp.lan._pspp_instance_managed
+	fi
+	uci commit dhcp
+}
+
+cleanup_network() {
+	local i=0
+	config_load firewall
+	while uci -q get "firewall.@zone[$i]" >/dev/null; do
+		uci_del_list "firewall.@zone[$i].network=pspp"
+		i=$((i + 1))
+	done
+	uci_delete network.pspp
+	uci commit network
+	uci commit firewall
+}
+
+/etc/init.d/openwrt-psportal-jailbreak stop    >/dev/null 2>&1 || true
+/etc/init.d/openwrt-psportal-jailbreak disable >/dev/null 2>&1 || true
+
+cleanup_firewall
+cleanup_uhttpd
+cleanup_dhcp
+ifdown pspp >/dev/null 2>&1 || true
+cleanup_network
+
+uci set "${CONF}.global.enabled=0"
+uci commit "$CONF"
+
+/etc/init.d/dnsmasq restart
+/etc/init.d/uhttpd restart
+/etc/init.d/firewall restart
+log "Restored (switch2_coexist=$SW2_ACTIVE). Reboot router if DNS/LuCI still looks stale."

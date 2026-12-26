@@ -1,0 +1,23 @@
+{
+	"luci-app-psportal-jailbreak": {
+		"description": "Grant UCI and diagnostic access for PS Portal Jailbreak",
+		"read": {
+			"uci": [ "psportal", "network", "dhcp", "switch2-block" ],
+			"ubus": {
+				"file": [ "exec", "stat", "read" ]
+			},
+			"file": {
+				"/usr/bin/psportal-setup": [ "exec" ],
+				"/usr/bin/psportal-teardown": [ "exec" ],
+				"/usr/bin/psportal-check": [ "exec" ],
+				"/etc/nftables.d/99-psportal-jailbreak.nft": [ "read" ],
+				"/etc/firewall.user": [ "read" ],
+				"/sbin/fw4": [ "stat" ],
+				"/usr/sbin/fw4": [ "stat" ]
+			}
+		},
+		"write": {
+			"uci": [ "psportal" ]
+		}
+	}
+}

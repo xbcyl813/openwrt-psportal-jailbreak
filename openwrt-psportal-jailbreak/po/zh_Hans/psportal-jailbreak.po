@@ -1,0 +1,172 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Project-Id-Version: openwrt-psportal-jailbreak 1.0.0\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "PS Portal Jailbreak"
+msgstr "PS Portal 越狱"
+
+msgid "Provides an isolated DNS / HTTPS channel for PlayStation Portal to trigger the temporary-root flow, while keeping main LAN DNS, DHCP and LuCI working normally."
+msgstr "为 PlayStation Portal 提供独立的 DNS / HTTPS 通道以触发临时 Root 流程，同时保持主局域网 DNS、DHCP 与 LuCI 正常工作。"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Environment Status"
+msgstr "环境状态"
+
+msgid "Firewall:"
+msgstr "防火墙："
+
+msgid "Switch 2 Blocker coexistence:"
+msgstr "Switch 2 阻断插件共存："
+
+msgid "enabled"
+msgstr "已启用"
+
+msgid "disabled"
+msgstr "未启用"
+
+msgid "Enable Plugin"
+msgstr "启用插件"
+
+msgid "Apply the dedicated DNS channel and MAC-based WAN block after saving. Disabling restores the original router configuration."
+msgstr "保存后应用专用 DNS 通道与基于 MAC 的外网阻断；关闭后还原路由器原有配置。"
+
+msgid "PS Portal MAC Address"
+msgstr "PS Portal MAC 地址"
+
+msgid "Required. Use the Wi-Fi MAC when connected through an external Wi-Fi AP, or the base Ethernet MAC when docked."
+msgstr "必填。通过外接 Wi-Fi AP 连接时使用无线 MAC，底座有线连接时使用有线 MAC。"
+
+msgid "Replace the example MAC with the real PS Portal MAC address."
+msgstr "请将示例 MAC 替换为 PS Portal 的真实 MAC 地址。"
+
+msgid "Router Main LAN IP"
+msgstr "路由器主 LAN IP"
+
+msgid "Used to narrow main dnsmasq and LuCI by listen IP. Auto-detected from the LAN interface."
+msgstr "用于按监听 IP 收窄主 dnsmasq 与 LuCI 监听范围，自动从 LAN 接口获取。"
+
+msgid "Dedicated DNS Channel IP"
+msgstr "专用 DNS 通道 IP"
+
+msgid "Same-subnet alias IP on br-lan serving DNS (53), SNTP (123), HTTP (80) and HTTPS (443) only to the PS Portal."
+msgstr "br-lan 上的同网段别名 IP，仅为 PS Portal 提供 DNS (53)、SNTP (123)、HTTP (80) 与 HTTPS (443) 服务。"
+
+msgid "Conflicts with Switch 2 Blocker spoof_ip (%s). Choose another IP."
+msgstr "与 Switch 2 阻断插件的伪装 IP (%s) 冲突，请更换其他 IP。"
+
+msgid "Dedicated DNS Channel IP cannot be identical to Router Main LAN IP."
+msgstr "专用 DNS 通道 IP 不能与路由器主 LAN IP 相同。"
+
+msgid "Must be in the same /24 subnet as Main LAN IP (%s.x)."
+msgstr "必须与主 LAN IP (%s.x) 处于同一 /24 网段。"
+
+msgid "PS Portal Static IP (Optional)"
+msgstr "PS Portal 静态 IP（可选）"
+
+msgid "Leave blank for dynamic DHCP assignment. If set, must be in the same subnet and not equal to the LAN or dedicated DNS IP."
+msgstr "留空由 DHCP 动态分配；若填写，须位于同一网段且不得与主 LAN IP 或专用 DNS 通道 IP 相同。"
+
+msgid "Auto-assign (e.g. %s.x)"
+msgstr "自动分配（例如 %s.x）"
+
+msgid "Auto-assign"
+msgstr "自动分配"
+
+msgid "Static IP cannot be identical to Main LAN IP or Dedicated DNS Channel IP."
+msgstr "静态 IP 不能与主 LAN IP 或专用 DNS 通道 IP 相同。"
+
+msgid "Static IP must be in the same subnet as Main LAN IP (%s.x)."
+msgstr "静态 IP 必须与主 LAN IP (%s.x) 处于同一网段。"
+
+msgid "Block PS Portal from WAN via Firewall"
+msgstr "通过防火墙阻断 PS Portal 访问外网"
+
+msgid "MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved."
+msgstr "基于 MAC 的 fw3/fw4 规则阻断 PS Portal 的全部外网转发与 IPv6 ICMPv6，防止 DoH / DoT / QUIC 绕过；保留与局域网设备的通信。"
+
+msgid "fw4 Firewall Rule Mode"
+msgstr "fw4 防火墙规则模式"
+
+msgid "Where to write the MAC-based WAN block rules under fw4. fw3 always uses /etc/firewall.user."
+msgstr "选择 fw4 下基于 MAC 的外网阻断规则写入位置；fw3 固定使用 /etc/firewall.user。"
+
+msgid "/etc/nftables.d/ native directory (Official OpenWrt)"
+msgstr "/etc/nftables.d/ 原生目录（OpenWrt 官方方式）"
+
+msgid "/etc/firewall.user custom script"
+msgstr "/etc/firewall.user 自定义脚本"
+
+msgid "How to Trigger"
+msgstr "触发方式"
+
+msgid "Connect PS Portal to this network, then open Settings -> System -> Software Update -> View details -> Jailbreak."
+msgstr "将 PS Portal 接入此网络，然后打开「设置 → 系统 → 软件更新 → 查看详情 → Jailbreak」。"
+
+msgid "After the temporary root completes, the Portal exposes root ADB on TCP port 5555; rebooting the Portal restores it."
+msgstr "临时 Root 完成后，Portal 会在 TCP 5555 端口开放 root ADB；重启 Portal 即恢复原状。"
+
+msgid "Service Self-Test"
+msgstr "服务自检"
+
+msgid "Available only after the plugin is enabled and all changes have been applied."
+msgstr "仅在启用插件并完成「保存并应用」后可用。"
+
+msgid "Run Self-Test"
+msgstr "运行自检"
+
+msgid "Execution failed - see details below"
+msgstr "执行失败，详情见下方"
+
+msgid "Execution completed"
+msgstr "执行完成"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Running self-test..."
+msgstr "正在运行自检..."
+
+msgid "Calling psportal-check to verify the DNS channel, server ports, shared services and WAN block..."
+msgstr "正在调用 psportal-check 检查 DNS 通道、服务端口、共享服务与外网阻断规则..."
+
+msgid "Self-Test Results"
+msgstr "自检结果"
+
+msgid "Unsaved changes detected. Please click Save & Apply first."
+msgstr "检测到未保存的更改，请先点击「保存并应用」。"
+
+msgid "Enable the plugin and click Save & Apply before running self-test."
+msgstr "请先启用插件并点击「保存并应用」，再运行自检。"
+
+msgid "Self-test execution failed: "
+msgstr "自检执行失败："
+
+msgid "Configuration Error"
+msgstr "配置错误"
+
+msgid "A valid PS Portal MAC address is required before enabling the plugin."
+msgstr "启用插件前必须填写有效的 PS Portal MAC 地址。"
+
+msgid "Dedicated DNS Channel IP conflicts with Switch 2 Blocker (%s)."
+msgstr "专用 DNS 通道 IP 与 Switch 2 阻断插件 (%s) 冲突。"
+
+msgid "Applying settings..."
+msgstr "正在应用设置..."
+
+msgid "Calling %s to apply network, DHCP and firewall settings..."
+msgstr "正在调用 %s 应用网络、DHCP 与防火墙设置..."
+
+msgid "Configuration command failed: %s"
+msgstr "配置命令执行失败：%s"
+
+msgid "Settings applied successfully."
+msgstr "设置已成功应用。"
+
+msgid "Configuration command failed: "
+msgstr "配置命令执行失败："

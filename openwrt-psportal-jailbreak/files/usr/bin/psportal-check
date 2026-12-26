@@ -1,0 +1,153 @@
+#!/bin/sh
+# psportal-check -- self-test of the PS Portal DNS channel, server and WAN block,
+# including coexistence with luci-app-switch2-block.
+set -e
+
+CONF="psportal"
+enabled=$(uci -q get "${CONF}.global.enabled" 2>/dev/null || :)
+mac=$(uci -q get "${CONF}.global.portal_mac" 2>/dev/null || :)
+lan_ip=$(uci -q get "${CONF}.global.lan_ip" 2>/dev/null || :)
+spoof_ip=$(uci -q get "${CONF}.global.spoof_ip" 2>/dev/null || :)
+block_wan=$(uci -q get "${CONF}.global.block_wan" 2>/dev/null || :)
+sw2=$(uci -q get switch2-block.global.enabled 2>/dev/null || :)
+sw2_ip=$(uci -q get switch2-block.global.spoof_ip 2>/dev/null || :)
+
+echo "=== PS PORTAL JAILBREAK STATUS ==="
+echo "enabled      : ${enabled:-0}"
+echo "portal_mac   : ${mac:-<unset>}"
+echo "lan_ip       : ${lan_ip:-<unset>}"
+echo "spoof_ip     : ${spoof_ip:-<unset>}"
+echo "block_wan    : ${block_wan:-1}"
+echo "switch2-block: ${sw2:-0} (spoof_ip=${sw2_ip:-<unset>})"
+
+PASS=0
+FAIL=0
+check() {
+	if eval "$2"; then
+		echo "[ OK ] $1"
+		PASS=$((PASS + 1))
+	else
+		echo "[FAIL] $1"
+		FAIL=$((FAIL + 1))
+	fi
+}
+
+echo ""
+echo "=== RUNTIME ==="
+if python3 -c 'import http.server, ssl, socketserver, urllib.parse' >/dev/null 2>&1; then
+	echo "[ OK ] python3 ssl/http modules available"
+	PASS=$((PASS + 1))
+else
+	echo "[FAIL] python3 ssl/http modules unavailable"
+	FAIL=$((FAIL + 1))
+fi
+
+if [ "$enabled" != "1" ] || [ -z "$spoof_ip" ]; then
+	echo ""
+	echo "Not enabled. Configure first: psportal-setup --mac XX:XX:XX:XX:XX:XX"
+	exit 1
+fi
+
+echo ""
+echo "=== DNS CHANNEL ==="
+dns_probe="dwc.dl.playstation.net"
+aaaa_leak_detected() {
+	local out
+	out=$(nslookup -type=AAAA "$dns_probe" "$spoof_ip" 2>/dev/null || \
+		nslookup -q=AAAA "$dns_probe" "$spoof_ip" 2>/dev/null || :)
+	printf '%s\n' "$out" | awk -v gw="$spoof_ip" '
+		/^[[:space:]]*$/ { next }
+		/^Server:/ { next }
+		$0 ~ "^Address:[[:space:]]*" gw "(:53)?[[:space:]]*$" { next }
+		/Non-authoritative answer:|Authoritative answers/ { next }
+		/can.t find|NXDOMAIN|SERVFAIL|No answer/ { next }
+		/^\*\*\*/ { next }
+		{ found = 1 }
+		END { exit !found }
+	'
+}
+if command -v nslookup >/dev/null 2>&1; then
+	check "A $dns_probe -> $spoof_ip" \
+		"nslookup '$dns_probe' '$spoof_ip' 2>/dev/null | grep -E '^Address[^:]*:[[:space:]]*${spoof_ip}\$'"
+	check "AAAA returns no IPv6 address" "! aaaa_leak_detected"
+else
+	echo "[SKIP] nslookup unavailable"
+fi
+
+echo ""
+echo "=== SERVER PORTS (bound to $spoof_ip) ==="
+port_listening() {
+	local p="$1" i=0 u t
+	if command -v ss >/dev/null 2>&1; then
+		u="ss -lunp 2>/dev/null"
+		t="ss -ltnp 2>/dev/null"
+	elif command -v netstat >/dev/null 2>&1; then
+		u="netstat -lunp 2>/dev/null"
+		t="netstat -ltnp 2>/dev/null"
+	else
+		return 2
+	fi
+	while [ "$i" -lt 4 ]; do
+		if eval "$u" | grep -q "${spoof_ip}:${p}[[:space:]]" || \
+		   eval "$t" | grep -q "${spoof_ip}:${p}[[:space:]]"; then
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+if command -v ss >/dev/null 2>&1 || command -v netstat >/dev/null 2>&1; then
+	for p in 53 80 443 123; do
+		check "$spoof_ip:$p listening" "port_listening $p"
+	done
+fi
+
+echo ""
+echo "=== SHARED SERVICE HEALTH ==="
+check "main dnsmasq still running" "pidof dnsmasq >/dev/null 2>&1"
+check "main uHTTPd (LuCI) still running" "pidof uhttpd >/dev/null 2>&1"
+
+echo ""
+echo "=== FIREWALL WAN BLOCK (MAC $mac) ==="
+if [ "$block_wan" != "1" ]; then
+	echo "[WARN] block_wan=0: Portal WAN block disabled"
+else
+	if [ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1; then
+		check "fw4 Block_PSPortal_All_Forward active" \
+			"nft list ruleset 2>/dev/null | grep -q 'Block_PSPortal_All_Forward'"
+		check "fw4 Block_PSPortal_IPv6_Input active" \
+			"nft list ruleset 2>/dev/null | grep -q 'Block_PSPortal_IPv6_Input'"
+	else
+		check "fw3 Block_PSPortal_All_Forward active" \
+			"iptables -S FORWARD 2>/dev/null | grep -q 'Block_PSPortal_All_Forward'"
+		check "fw3 Block_PSPortal_IPv6_Input active" \
+			"ip6tables -S INPUT 2>/dev/null | grep -q 'Block_PSPortal_IPv6_Input'"
+	fi
+fi
+
+echo ""
+echo "=== COEXISTENCE ==="
+if [ "$sw2" = "1" ]; then
+	check "spoof_ip does not collide with switch2-block" "[ '$spoof_ip' != '$sw2_ip' ]"
+	check "switch2-block WAN block still present" \
+		"(nft list ruleset 2>/dev/null || iptables -S FORWARD 2>/dev/null; ip6tables -S INPUT 2>/dev/null) | grep -q 'Block_Switch2_'"
+else
+	echo "switch2-block not enabled"
+fi
+
+echo ""
+echo "=== POST-ROOT LAUNCHER AUTOMATION ==="
+check "adb client available" "command -v adb >/dev/null 2>&1"
+check "bundled adbkey and launcher APK present" \
+	"[ -f /usr/share/psportal/adbkey ] && [ -f /usr/share/psportal/adbkey.pub ] && [ -s /usr/share/psportal/vulcan-launcher.apk ]"
+check "payload adbPubKey matches bundled adbkey.pub" \
+	'grep -Fq "$(cat /usr/share/psportal/adbkey.pub)" /usr/share/psportal/www/root_adb_payload.js'
+auto_install=$(uci -q get "${CONF}.global.auto_install_launcher" 2>/dev/null || :)
+if [ "$auto_install" != "0" ]; then
+	check "post-root watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-postroot'"
+fi
+
+echo ""
+echo "RESULT: PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]
