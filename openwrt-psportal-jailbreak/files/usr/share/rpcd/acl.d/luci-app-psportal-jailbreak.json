@@ -12,6 +12,7 @@
 				"/usr/bin/psportal-check": [ "exec" ],
 				"/usr/bin/psportal-assets": [ "exec" ],
 				"/usr/bin/psportal-assets *": [ "exec" ],
+				"/sbin/uci *": [ "exec" ],
 				"/usr/share/psportal/adbkey": [ "stat" ],
 				"/usr/share/psportal/adbkey.pub": [ "stat" ],
 				"/usr/share/psportal/leaf_key.pem": [ "stat" ],

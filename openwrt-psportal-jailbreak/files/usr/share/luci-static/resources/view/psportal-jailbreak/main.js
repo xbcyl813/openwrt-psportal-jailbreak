@@ -489,7 +489,13 @@ return view.extend({
 			fwModeOpt: fwModeOpt
 		};
 
-		var origSaveApply = this.handleSaveApply;
+		/* LuCI 24.10 View.handleSaveApply calls ui.changes.apply() without
+		 * returning its promise, which races with psportal-setup: the form
+		 * values live in /etc/.uci until uci commit, so setup's `uci -q get`
+		 * reads the OLD /etc/config/psportal and commits it back, wiping the
+		 * new settings. Take over the whole save+apply chain instead:
+		 * map.save() -> uci commit psportal -> psportal-setup/teardown.
+		 */
 		this.handleSaveApply = function(ev, mode) {
 			var curEnabled = enableOpt.formvalue('global');
 			var curMac = String(macOpt.formvalue('global') || '').trim().toUpperCase();
@@ -504,24 +510,31 @@ return view.extend({
 				}
 			}
 
-			return Promise.resolve(origSaveApply.call(self, ev, mode)).then(function() {
-				var cmd = curEnabled === '1' ? '/usr/bin/psportal-setup' : '/usr/bin/psportal-teardown';
+			var cmd = curEnabled === '1' ? '/usr/bin/psportal-setup' : '/usr/bin/psportal-teardown';
+			return self.handleSave(ev).then(function() {
+				return fs.exec('/sbin/uci', ['commit', 'psportal']);
+			}).then(function(res) {
+				if (!res || res.code !== 0) {
+					throw new Error(((res && (res.stderr || res.stdout)) || _('Configuration command failed')));
+				}
 				ui.showModal(_('Applying settings...'), [
 					E('p', { 'class': 'spinning' }, _('Calling %s to apply network, DHCP and firewall settings...').format(cmd))
 				]);
-				return fs.exec(cmd, []).then(function(res) {
-					var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
-					ui.hideModal();
-					if (res && res.code !== 0) {
-						ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
-					} else {
+				return fs.exec(cmd, []);
+			}).then(function(res) {
+				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+				ui.hideModal();
+				if (res && res.code !== 0) {
+					ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
+				} else {
+					return uci.load('psportal', true).then(function() {
 						refreshState();
 						ui.addNotification(null, E('p', _('Settings applied successfully.')), 'info');
-					}
-				}).catch(function(err) {
-					ui.hideModal();
-					ui.addNotification(null, E('p', _('Configuration command failed: ') + (err.message || err)), 'error');
-				});
+					});
+				}
+			}).catch(function(err) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', _('Configuration command failed: ') + (err.message || err)), 'error');
 			});
 		};
 
