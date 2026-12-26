@@ -217,7 +217,13 @@ if [ "$SRC" = "$UPLOAD_DIR" ]; then
 fi
 
 if [ "$RESTART" = "1" ] && [ "$(uci -q get psportal.global.enabled 2>/dev/null || :)" = "1" ]; then
-	/etc/init.d/openwrt-psportal-jailbreak restart
+	# When the service was stopped beforehand, procd has no registered instance:
+	# restart would emit "Command failed: ubus call service delete ... (Not found)".
+	if ubus call service list '{"name":"openwrt-psportal-jailbreak"}' 2>/dev/null | grep -q '"openwrt-psportal-jailbreak"'; then
+		/etc/init.d/openwrt-psportal-jailbreak restart
+	else
+		/etc/init.d/openwrt-psportal-jailbreak start
+	fi
 	echo "service restarted; run psportal-check"
 else
 	echo "assets ready; enable with: psportal-setup --mac <Portal-MAC>"
