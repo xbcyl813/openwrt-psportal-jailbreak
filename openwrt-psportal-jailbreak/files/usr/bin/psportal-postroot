@@ -107,18 +107,36 @@ install_for_ip() {
 		return 1
 	fi
 
-	rc=0
-	timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
-	if [ "$rc" -ne 0 ]; then
-		log "adb install failed (rc=$rc) for $ip"
-		return 1
-	fi
-	log "launcher APK installed on $ip"
+	pkg=${component%%/*}
+	[ -n "$pkg" ] || pkg="dev.vulcanlauncher"
+	# On FW 6.0.0/7.3.0 the fw73 chain's rc.sh installs and opens Vulcan by
+	# itself; do not run a second adb install (it can race rc.sh's pm install).
+	installed=$(timeout 30 adb -s "${ip}:5555" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
+	case "$installed" in
+		package:*)
+			log "launcher $pkg already installed on $ip (rc.sh or prior run)"
+			;;
+		*)
+			rc=0
+			timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
+			if [ "$rc" -ne 0 ]; then
+				log "adb install failed (rc=$rc) for $ip"
+				return 1
+			fi
+			log "launcher APK installed on $ip"
+			;;
+	esac
 
 	if [ -n "$component" ]; then
-		if timeout 30 adb -s "${ip}:5555" shell cmd package set-home-activity "$component" \
+		# FW 6.0.0 ignores `cmd package set-home-activity`; the persisted HOME
+		# role is granted through `cmd role add-role-holder`. Fall back to the
+		# older command for FW 5.1.0 where the role command may be absent.
+		if timeout 30 adb -s "${ip}:5555" shell cmd role add-role-holder \
+			android.app.role.HOME "$pkg" >/dev/null 2>&1; then
+			log "HOME role granted to $pkg on $ip"
+		elif timeout 30 adb -s "${ip}:5555" shell cmd package set-home-activity "$component" \
 			>/dev/null 2>&1; then
-			log "default launcher set to $component on $ip"
+			log "default launcher set to $component on $ip (fallback)"
 		else
 			log "WARNING: could not set default home activity to $component on $ip"
 		fi
@@ -147,7 +165,10 @@ scan_once() {
 	new_lines=$(tail -n "$((total - seen))" "$ACCESS_LOG" 2>/dev/null)
 	echo "$total" > "$SEEN_FILE"
 
-	hit=$(echo "$new_lines" | grep 'GET www.playstation.com/root_ui.js' | tail -n 1)
+	# Match /root_ui.js on any intercepted host: FW 6.0.0/7.3.x can load the
+	# exploit page from the PSN sign-in WebView (ca.account.sony.com), not only
+	# from www.playstation.com.
+	hit=$(echo "$new_lines" | grep -E 'GET [^ ]+ /root_ui\.js' | tail -n 1)
 	[ -n "$hit" ] || return 0
 	ip=$(echo "$hit" | awk '{print $2}')
 	[ -n "$ip" ] || return 0

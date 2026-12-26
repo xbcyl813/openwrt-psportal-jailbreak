@@ -65,7 +65,7 @@ endef
 
 define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/usr/bin
-	$(INSTALL_DIR) $(1)/usr/share/psportal/www
+	$(INSTALL_DIR) $(1)/usr/share/psportal/www $(1)/usr/share/psportal/www-fw73
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/psportal-jailbreak
 	$(INSTALL_DATA) ./files/etc/config/psportal $(1)/etc/config/psportal
@@ -88,6 +88,11 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/root_adb_payload.js $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/root_adb.js $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/root_ui.js $(1)/usr/share/psportal/www/
+	$(INSTALL_DATA) ./files/usr/share/psportal/www-fw73/index.html $(1)/usr/share/psportal/www-fw73/
+	$(INSTALL_DATA) ./files/usr/share/psportal/www-fw73/v8prim.js $(1)/usr/share/psportal/www-fw73/
+	$(INSTALL_DATA) ./files/usr/share/psportal/www-fw73/root_adb_payload.js $(1)/usr/share/psportal/www-fw73/
+	$(INSTALL_DATA) ./files/usr/share/psportal/www-fw73/root_adb.js $(1)/usr/share/psportal/www-fw73/
+	$(INSTALL_DATA) ./files/usr/share/psportal/www-fw73/root_ui.js $(1)/usr/share/psportal/www-fw73/
 	$(INSTALL_DATA) ./files/usr/share/luci/menu.d/luci-app-psportal-jailbreak.json $(1)/usr/share/luci/menu.d/
 	$(INSTALL_DATA) ./files/usr/share/rpcd/acl.d/luci-app-psportal-jailbreak.json $(1)/usr/share/rpcd/acl.d/
 	$(INSTALL_DATA) ./files/usr/share/luci-static/resources/view/psportal-jailbreak/main.js $(1)/www/luci-static/resources/view/psportal-jailbreak/

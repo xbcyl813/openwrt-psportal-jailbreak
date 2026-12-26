@@ -220,7 +220,7 @@ def run_ntp(bind_ip: str) -> None:
 
 # ------------------------------------------------------------- HTTP/HTTPS --
 def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
-                 state_dir: str, apk_path: str | None):
+                 state_dir: str, apk_path: str | None, signin: str = "page"):
     class H(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -261,6 +261,25 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                     f.write(data)
             except OSError:
                 pass
+
+        def _serve_page(self, entry) -> None:
+            fpath = os.path.join(www_dir, entry[0])
+            if not os.path.isfile(fpath):
+                self._send(404)
+                return
+            data = open(fpath, "rb").read()
+            if entry[0] == "index.html":
+                data = data.replace(b"{{CLIENT}}", self.client_address[0].encode())
+            elif entry[0].endswith(".js") and gw_ip != "192.168.4.1":
+                # The validated fw73/6.0.0 chain hardcodes the ESP32 AP gateway
+                # (192.168.4.1) for /launcher.apk and /rb exfil. Rewrite at
+                # serve time so disk assets stay byte-identical to upstream.
+                n = data.count(b"192.168.4.1")
+                if n:
+                    data = data.replace(b"192.168.4.1", gw_ip.encode("ascii"))
+                    log(f"    -> rewrote {n} gateway URL(s) to {gw_ip}")
+            log(f"    -> page {entry[0]} ({len(data)}B)")
+            self._send(200, data, entry[1])
 
         def _dispatch(self) -> None:
             host, path = self._host(), self._path()
@@ -320,6 +339,15 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                 return
 
             if host == "ca.account.sony.com":
+                # FW 7.3.x with the forced-8.0.0 gate (and some 6.0.0 sign-in
+                # flows) opens a PSN sign-in WebView at /api/authz/v3/oauth/
+                # authorize instead of the update-details page. Serve the
+                # exploit page there, keeping all other SSO paths refused.
+                fn = PAGE_FILES.get(path)
+                if signin == "page" and self.command in ("GET", "HEAD") and (
+                        path.startswith("/api/authz/v3/oauth/authorize") or fn):
+                    self._serve_page(fn or PAGE_FILES["/"])
+                    return
                 self._drain()
                 self._send(400, SSO_REFUSED, "application/json")
                 return
@@ -360,15 +388,7 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                         self._send(404)
                         return
                     entry = PAGE_FILES["/"]
-                fpath = os.path.join(www_dir, entry[0])
-                if not os.path.isfile(fpath):
-                    self._send(404)
-                    return
-                data = open(fpath, "rb").read()
-                if entry[0] == "index.html":
-                    data = data.replace(b"{{CLIENT}}", self.client_address[0].encode())
-                log(f"    -> page {entry[0]} ({len(data)}B)")
-                self._send(200, data, entry[1])
+                self._serve_page(entry)
                 return
 
             self._send(204)
@@ -398,6 +418,8 @@ def main() -> None:
     ap.add_argument("--cert", default="/usr/share/pspp/server.pem")
     ap.add_argument("--key", default="/usr/share/pspp/leaf_key.pem")
     ap.add_argument("--apk", default=None, help="optional /launcher.apk file")
+    ap.add_argument("--signin", choices=("page", "refuse"), default="page",
+                    help="what the PSN sign-in WebView gets: exploit page (default) or invalid_grant")
     ap.add_argument("--state-dir", default="/tmp/pspp")
     args = ap.parse_args()
 
@@ -412,8 +434,10 @@ def main() -> None:
     threading.Thread(target=run_dns, args=(args.dns_bind, args.gw, args.all), daemon=True).start()
     threading.Thread(target=run_ntp, args=(args.bind,), daemon=True).start()
 
-    handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk)
+    handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin)
+    log(f"sign-in route: {'exploit page' if args.signin == 'page' else 'invalid_grant'}")
     httpd = Server((args.bind, 80), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log(f"HTTP  {args.bind}:80")
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

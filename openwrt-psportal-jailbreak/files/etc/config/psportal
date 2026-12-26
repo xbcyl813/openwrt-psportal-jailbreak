@@ -8,7 +8,9 @@ config global 'global'
 	option portal_ip ''
 	option block_wan '1'
 	option fw_mode 'nftables_d'
-	option www '/usr/share/psportal/www'
+	# www-fw73: verified on FW 6.0.0 and 7.3.0 (rc.sh installs/open Vulcan).
+	# www: original qLiteOut 5.1.0 chain (switch with: uci set psportal.global.www=...)
+	option www '/usr/share/psportal/www-fw73'
 	option jwt '/usr/share/psportal/info.json.jwt'
 	option cert '/usr/share/psportal/server.pem'
 	option key '/usr/share/psportal/leaf_key.pem'

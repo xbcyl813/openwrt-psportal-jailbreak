@@ -186,24 +186,28 @@ import hashlib, sys
 from pathlib import Path
 d = Path(sys.argv[1])
 pub = d / "adbkey.pub"
-payload = d / "www" / "root_adb_payload.js"
-if pub.is_file() and payload.is_file():
+if pub.is_file():
     p = pub.read_text(encoding="utf-8").strip()
-    s = payload.read_text(encoding="utf-8")
-    token = 'adbPubKey: "'
-    i = s.rfind(token)
-    if i < 0:
-        raise SystemExit("adbPubKey field not found in root_adb_payload.js")
-    i += len(token)
-    j = s.find('"', i)
-    if j < i:
-        raise SystemExit("unterminated adbPubKey string in root_adb_payload.js")
-    if s[i:j] != p:
-        payload.write_bytes((s[:i] + p + s[j:]).replace("\r\n", "\n").encode("utf-8"))
-        print("injected adbPubKey into www/root_adb_payload.js")
-manifest = ["info.json.jwt", "leaf_key.pem", "pspp_server.py", "server.pem",
-            "www/index.html", "www/root_adb.js", "www/root_adb_payload.js",
-            "www/root_ui.js", "www/v8prim.js"]
+    for chain in ("www", "www-fw73"):
+        payload = d / chain / "root_adb_payload.js"
+        if not payload.is_file():
+            continue
+        s = payload.read_text(encoding="utf-8")
+        token = 'adbPubKey: "'
+        i = s.rfind(token)
+        if i < 0:
+            raise SystemExit("adbPubKey field not found in %s/root_adb_payload.js" % chain)
+        i += len(token)
+        j = s.find('"', i)
+        if j < i:
+            raise SystemExit("unterminated adbPubKey string in %s/root_adb_payload.js" % chain)
+        if s[i:j] != p:
+            payload.write_bytes((s[:i] + p + s[j:]).replace("\r\n", "\n").encode("utf-8"))
+            print("injected adbPubKey into %s/root_adb_payload.js" % chain)
+www_files = [f"{chain}/{n}" for chain in ("www", "www-fw73")
+             for n in ("index.html", "root_adb.js", "root_adb_payload.js",
+                       "root_ui.js", "v8prim.js")]
+manifest = ["info.json.jwt", "leaf_key.pem", "pspp_server.py", "server.pem"] + www_files
 lines = [f"{hashlib.sha256((d / n).read_bytes()).hexdigest()}  {n}"
          for n in manifest if (d / n).is_file()]
 (d / "manifest.sha256").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))

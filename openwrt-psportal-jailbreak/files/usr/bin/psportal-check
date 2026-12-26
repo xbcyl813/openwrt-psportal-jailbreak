@@ -141,8 +141,10 @@ echo "=== POST-ROOT LAUNCHER AUTOMATION ==="
 check "adb client available" "command -v adb >/dev/null 2>&1"
 check "bundled adbkey and launcher APK present" \
 	"[ -f /usr/share/psportal/adbkey ] && [ -f /usr/share/psportal/adbkey.pub ] && [ -s /usr/share/psportal/vulcan-launcher.apk ]"
-check "payload adbPubKey matches bundled adbkey.pub" \
+check "5.1.0 chain payload adbPubKey matches adbkey.pub" \
 	'grep -Fq "$(cat /usr/share/psportal/adbkey.pub)" /usr/share/psportal/www/root_adb_payload.js'
+check "6.0.0/7.3.0 (fw73) chain payload adbPubKey matches adbkey.pub" \
+	'grep -Fq "$(cat /usr/share/psportal/adbkey.pub)" /usr/share/psportal/www-fw73/root_adb_payload.js'
 auto_install=$(uci -q get "${CONF}.global.auto_install_launcher" 2>/dev/null || :)
 if [ "$auto_install" != "0" ]; then
 	check "post-root watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-postroot'"
