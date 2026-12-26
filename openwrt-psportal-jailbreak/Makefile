@@ -74,13 +74,14 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_BIN) ./files/usr/bin/psportal-teardown $(1)/usr/bin/psportal-teardown
 	$(INSTALL_BIN) ./files/usr/bin/psportal-check $(1)/usr/bin/psportal-check
 	$(INSTALL_BIN) ./files/usr/bin/psportal-postroot $(1)/usr/bin/psportal-postroot
+	$(INSTALL_BIN) ./files/usr/bin/psportal-assets $(1)/usr/bin/psportal-assets
 	$(INSTALL_DATA) ./files/usr/share/psportal/pspp_server.py $(1)/usr/share/psportal/pspp_server.py
 	$(INSTALL_DATA) ./files/usr/share/psportal/info.json.jwt $(1)/usr/share/psportal/info.json.jwt
 	$(INSTALL_DATA) ./files/usr/share/psportal/server.pem $(1)/usr/share/psportal/server.pem
-	$(INSTALL_CONF) ./files/usr/share/psportal/leaf_key.pem $(1)/usr/share/psportal/leaf_key.pem
-	$(INSTALL_CONF) ./files/usr/share/psportal/adbkey $(1)/usr/share/psportal/adbkey
+	@if [ -f ./files/usr/share/psportal/leaf_key.pem ]; then $(INSTALL_CONF) ./files/usr/share/psportal/leaf_key.pem $(1)/usr/share/psportal/leaf_key.pem; fi
+	@if [ -f ./files/usr/share/psportal/adbkey ]; then $(INSTALL_CONF) ./files/usr/share/psportal/adbkey $(1)/usr/share/psportal/adbkey; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/adbkey.pub $(1)/usr/share/psportal/adbkey.pub
-	$(INSTALL_DATA) ./files/usr/share/psportal/vulcan-launcher.apk $(1)/usr/share/psportal/vulcan-launcher.apk
+	@if [ -f ./files/usr/share/psportal/vulcan-launcher.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/vulcan-launcher.apk $(1)/usr/share/psportal/vulcan-launcher.apk; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/manifest.sha256 $(1)/usr/share/psportal/manifest.sha256
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/index.html $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/v8prim.js $(1)/usr/share/psportal/www/

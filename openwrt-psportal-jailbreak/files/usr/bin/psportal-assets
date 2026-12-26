@@ -1,0 +1,106 @@
+#!/bin/sh
+# psportal-assets -- supply excluded private keys / launcher APK AFTER install.
+#
+# Public-source releases exclude adbkey, leaf_key.pem and vulcan-launcher.apk.
+# Copy those files into a directory on the router (e.g. /tmp/psportal-assets)
+# and run:
+#   psportal-assets --dir /tmp/psportal-assets
+#
+# TLS note: server.pem is a leaf signed by the public eMudhra intermediate
+# (qLiteOut/tools/make_certs.py), so leaf_key.pem MUST match server.pem. Supply
+# both server.pem + leaf_key.pem together if replacing the certificate pair.
+# ADB note: adbkey.pub is injected into www/root_adb_payload.js so the Portal's
+# RootAdb trusts this exact key pair; replacing adbkey requires adbkey.pub too.
+
+set -e
+DEST=/usr/share/psportal
+SRC=/tmp/psportal-assets
+RESTART=1
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--dir)        SRC="$2"; shift 2 ;;
+		--no-restart) RESTART=0; shift ;;
+		*) echo "usage: $0 [--dir DIR] [--no-restart]" >&2; exit 1 ;;
+	esac
+done
+[ -d "$SRC" ] || { echo "error: asset directory not found: $SRC" >&2; exit 1; }
+
+copy_file() {
+	local name="$1" mode="$2"
+	[ -f "$SRC/$name" ] || return 0
+	install -m "$mode" "$SRC/$name" "$DEST/$name"
+	echo "installed $DEST/$name ($mode)"
+}
+
+verify_pair() {
+	python3 - "$1" "$2" <<'PY' || return 1
+import sys
+try:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+except ImportError:
+    print("WARNING: cryptography unavailable; skipped cert/key pair check")
+    sys.exit(0)
+cert = x509.load_pem_x509_certificate(open(sys.argv[1], "rb").read())
+key = serialization.load_pem_private_key(open(sys.argv[2], "rb").read(), password=None)
+fmt = serialization.PublicFormat.SubjectPublicKeyInfo
+a = cert.public_key().public_bytes(serialization.Encoding.DER, fmt)
+b = key.public_key().public_bytes(serialization.Encoding.DER, fmt)
+sys.exit(0 if a == b else 1)
+PY
+}
+
+copy_file adbkey 600
+copy_file adbkey.pub 644
+copy_file vulcan-launcher.apk 644
+
+# Validate BEFORE overwriting so a wrong key never replaces a working pair.
+if [ -f "$SRC/server.pem" ] && [ -f "$SRC/leaf_key.pem" ]; then
+	verify_pair "$SRC/server.pem" "$SRC/leaf_key.pem" || {
+		echo "error: supplied server.pem and leaf_key.pem are not a matching pair" >&2; exit 1; }
+	copy_file server.pem 644
+	copy_file leaf_key.pem 600
+elif [ -f "$SRC/leaf_key.pem" ]; then
+	if [ -f "$DEST/server.pem" ]; then
+		verify_pair "$DEST/server.pem" "$SRC/leaf_key.pem" || {
+			echo "error: supplied leaf_key.pem does not match installed server.pem; supply both as a pair" >&2; exit 1; }
+	fi
+	copy_file leaf_key.pem 600
+fi
+
+python3 - "$DEST" <<'PY'
+import hashlib, sys
+from pathlib import Path
+d = Path(sys.argv[1])
+pub = d / "adbkey.pub"
+payload = d / "www" / "root_adb_payload.js"
+if pub.is_file() and payload.is_file():
+    p = pub.read_text(encoding="utf-8").strip()
+    s = payload.read_text(encoding="utf-8")
+    token = 'adbPubKey: "'
+    i = s.rfind(token)
+    if i < 0:
+        raise SystemExit("adbPubKey field not found in root_adb_payload.js")
+    i += len(token)
+    j = s.find('"', i)
+    if j < i:
+        raise SystemExit("unterminated adbPubKey string in root_adb_payload.js")
+    if s[i:j] != p:
+        payload.write_bytes((s[:i] + p + s[j:]).replace("\r\n", "\n").encode("utf-8"))
+        print("injected adbPubKey into www/root_adb_payload.js")
+manifest = ["info.json.jwt", "leaf_key.pem", "pspp_server.py", "server.pem",
+            "www/index.html", "www/root_adb.js", "www/root_adb_payload.js",
+            "www/root_ui.js", "www/v8prim.js"]
+lines = [f"{hashlib.sha256((d / n).read_bytes()).hexdigest()}  {n}"
+         for n in manifest if (d / n).is_file()]
+(d / "manifest.sha256").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+print("refreshed manifest.sha256")
+PY
+
+if [ "$RESTART" = "1" ] && [ "$(uci -q get psportal.global.enabled 2>/dev/null || :)" = "1" ]; then
+	/etc/init.d/openwrt-psportal-jailbreak restart
+	echo "service restarted; run psportal-check"
+else
+	echo "assets ready; enable with: psportal-setup --mac <Portal-MAC>"
+fi

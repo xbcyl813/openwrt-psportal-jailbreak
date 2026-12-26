@@ -1,6 +1,7 @@
-# Private keys and third-party launcher APK: supply locally before building.
-#   adbkey / adbkey.pub  : paired ADB key (generate with adb keygen, inject pub into root_adb_payload.js)
-#   leaf_key.pem         : TLS leaf private key (generate with qLiteOut tools/make_certs.py)
+# Private keys and third-party launcher APK: supply before building OR on the
+# router after installing the package with `/usr/bin/psportal-assets --dir DIR`.
+#   adbkey / adbkey.pub  : paired ADB key (adb keygen; pub is injected into root_adb_payload.js)
+#   leaf_key.pem         : TLS leaf private key matching server.pem (qLiteOut tools/make_certs.py)
 #   vulcan-launcher.apk  : launcher APK to auto-install after root
 /openwrt-psportal-jailbreak/files/usr/share/psportal/adbkey
 /openwrt-psportal-jailbreak/files/usr/share/psportal/leaf_key.pem

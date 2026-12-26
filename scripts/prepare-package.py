@@ -26,6 +26,9 @@ FILES = [
     "adbkey.pub",
     "vulcan-launcher.apk",
 ]
+# These three are optional at build time for public-source releases: they can be
+# supplied on the router AFTER installing the package with /usr/bin/psportal-assets.
+OPTIONAL = {"leaf_key.pem", "adbkey", "vulcan-launcher.apk"}
 WWW = [
     "index.html",
     "v8prim.js",
@@ -47,7 +50,11 @@ MANIFEST_FILES = [
 
 
 def inject_adb_key(dst: Path) -> None:
-    pub = (dst / "adbkey.pub").read_text(encoding="utf-8").strip()
+    pub_file = dst / "adbkey.pub"
+    if not pub_file.is_file():
+        print("WARNING: adbkey.pub absent; keeping upstream adbPubKey in payload")
+        return
+    pub = pub_file.read_text(encoding="utf-8").strip()
     assert pub and " " in pub, "adbkey.pub must be in ADB '<base64> <comment>' format"
     payload = dst / "www" / "root_adb_payload.js"
     s = payload.read_text(encoding="utf-8")
@@ -67,7 +74,7 @@ def inject_adb_key(dst: Path) -> None:
 def refresh_manifest(dst: Path) -> None:
     lines = [
         f"{hashlib.sha256((dst / name).read_bytes()).hexdigest()}  {name}"
-        for name in MANIFEST_FILES
+        for name in MANIFEST_FILES if (dst / name).is_file()
     ]
     (dst / "manifest.sha256").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
     print("refreshed manifest.sha256")
@@ -98,11 +105,16 @@ def main() -> None:
             (dst / "www" / name).write_bytes(data)
             print(f"staged www/{name:20s} {len(data):>8} B")
     else:
-        missing = [n for n in FILES if not (dst / n).is_file()]
+        missing = [n for n in FILES if n not in OPTIONAL and not (dst / n).is_file()]
         missing += ["www/" + n for n in WWW if not (dst / "www" / n).is_file()]
         if missing:
-            raise SystemExit(f"missing in-package assets: {', '.join(missing)}")
-        print("using in-package assets (self-contained)")
+            raise SystemExit(f"missing required assets: {', '.join(missing)}")
+        skipped = [n for n in sorted(OPTIONAL) if not (dst / n).is_file()]
+        if skipped:
+            print("optional assets absent (can be supplied on-router via psportal-assets): "
+                  + ", ".join(skipped))
+        else:
+            print("using in-package assets (self-contained)")
 
     inject_adb_key(dst)
     refresh_manifest(dst)
