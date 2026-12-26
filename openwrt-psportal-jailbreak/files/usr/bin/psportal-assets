@@ -71,25 +71,24 @@ fi
 copy_file() {
 	local name="$1" mode="$2"
 	[ -f "$SRC/$name" ] || return 0
-	install -m "$mode" "$SRC/$name" "$DEST/$name"
+	# BusyBox on OpenWrt 24.10 does not ship an install applet.
+	cp "$SRC/$name" "$DEST/$name" || return 1
+	chmod "$mode" "$DEST/$name" || return 1
 	echo "installed $DEST/$name ($mode)"
 }
 
 verify_pair() {
+	# Use the standard-library SSL loader that pspp_server.py itself uses, so no
+	# third-party crypto package is required on OpenWrt (cryptography/pyOpenSSL
+	# are absent on 24.10.5). load_cert_chain fails if cert and key do not match.
 	python3 - "$1" "$2" <<'PY' || return 1
-import sys
+import ssl, sys
 try:
-    from cryptography import x509
-    from cryptography.hazmat.primitives import serialization
-except ImportError:
-    print("WARNING: cryptography unavailable; skipped cert/key pair check")
-    sys.exit(0)
-cert = x509.load_pem_x509_certificate(open(sys.argv[1], "rb").read())
-key = serialization.load_pem_private_key(open(sys.argv[2], "rb").read(), password=None)
-fmt = serialization.PublicFormat.SubjectPublicKeyInfo
-a = cert.public_key().public_bytes(serialization.Encoding.DER, fmt)
-b = key.public_key().public_bytes(serialization.Encoding.DER, fmt)
-sys.exit(0 if a == b else 1)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+except Exception as e:
+    print("certificate/key mismatch: %s" % e, file=sys.stderr)
+    sys.exit(1)
 PY
 }
 
@@ -139,6 +138,12 @@ lines = [f"{hashlib.sha256((d / n).read_bytes()).hexdigest()}  {n}"
 (d / "manifest.sha256").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
 print("refreshed manifest.sha256")
 PY
+
+# Clear the LuCI upload staging directory so private keys do not linger in /tmp.
+if [ "$SRC" = "$UPLOAD_DIR" ]; then
+	rm -rf "$UPLOAD_DIR"
+	echo "cleared upload staging directory"
+fi
 
 if [ "$RESTART" = "1" ] && [ "$(uci -q get psportal.global.enabled 2>/dev/null || :)" = "1" ]; then
 	/etc/init.d/openwrt-psportal-jailbreak restart
