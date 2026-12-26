@@ -7,6 +7,9 @@
 /openwrt-psportal-jailbreak/files/usr/share/psportal/leaf_key.pem
 /openwrt-psportal-jailbreak/files/usr/share/psportal/vulcan-launcher.apk
 
+# Local backup copies of runtime assets (contains private keys): never commit or export
+/Runtime Assets/
+
 # Built packages embed the excluded assets above; rebuild locally with bash build.sh
 /out/
 

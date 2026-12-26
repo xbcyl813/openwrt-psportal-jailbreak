@@ -30,7 +30,7 @@ from pathlib import Path
 MAIN = Path(__file__).resolve().parent.parent
 DEFAULT_PUBLIC = MAIN.parent / "openwrt-psportal-jailbreak-github"
 SENSITIVE = {"adbkey", "leaf_key.pem", "vulcan-launcher.apk"}
-EXCLUDE_DIRS = {".git", "out", "pspp-openwrt-sdks", "__pycache__"}
+EXCLUDE_DIRS = {".git", "out", "pspp-openwrt-sdks", "__pycache__", "Runtime Assets"}
 ASSET_DIR = Path("openwrt-psportal-jailbreak/files/usr/share/psportal")
 
 
