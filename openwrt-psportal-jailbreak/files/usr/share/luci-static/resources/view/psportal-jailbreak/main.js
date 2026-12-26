@@ -533,6 +533,15 @@ return view.extend({
 					ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
 				} else {
 					return uci.load('psportal', true).then(function() {
+						/* We bypass ui.changes.apply(), so refresh the global
+						 * "Unsaved Changes" indicator from the same ubus
+						 * session explicitly. */
+						return uci.changes();
+					}).then(function(changes) {
+						if (ui.changes && typeof ui.changes.renderChangeIndicator === 'function') {
+							ui.changes.renderChangeIndicator(changes || {});
+						}
+						document.dispatchEvent(new CustomEvent('uci-applied'));
 						refreshState();
 						ui.addNotification(null, E('p', _('Settings applied successfully.')), 'info');
 					});
