@@ -17,6 +17,7 @@
 				"/usr/share/psportal/leaf_key.pem": [ "stat" ],
 				"/usr/share/psportal/server.pem": [ "stat" ],
 				"/usr/share/psportal/vulcan-launcher.apk": [ "stat" ],
+				"/usr/share/psportal/psportal-console.apk": [ "stat" ],
 				"/etc/nftables.d/99-psportal-jailbreak.nft": [ "read" ],
 				"/etc/firewall.user": [ "read" ],
 				"/sbin/fw4": [ "stat" ],

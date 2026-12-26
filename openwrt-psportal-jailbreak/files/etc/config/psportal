@@ -21,4 +21,10 @@ config global 'global'
 	option apk '/usr/share/psportal/vulcan-launcher.apk'
 	option auto_install_launcher '1'
 	option launcher_component 'dev.vulcanlauncher/dev.vulcanlauncher.MainActivity'
+	# Optional PS Portal Console (cn.axi.psportal), https://github.com/Axixi2233/psportal-console
+	# Installed and initialized once after temporary root when console_apk is present.
+	option console_apk '/usr/share/psportal/psportal-console.apk'
+	option console_package 'cn.axi.psportal'
+	option console_activity 'cn.axi.psportal/.PortalLauncherActivity'
+	option auto_install_console '1'
 	option adb_key '/usr/share/psportal/adbkey'

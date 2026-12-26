@@ -3,9 +3,11 @@
 #   adbkey / adbkey.pub  : paired ADB key (adb keygen; pub is injected into root_adb_payload.js)
 #   leaf_key.pem         : TLS leaf private key matching server.pem (qLiteOut tools/make_certs.py)
 #   vulcan-launcher.apk  : launcher APK to auto-install after root
+#   psportal-console.apk : optional PS Portal Console APK (cn.axi.psportal)
 /openwrt-psportal-jailbreak/files/usr/share/psportal/adbkey
 /openwrt-psportal-jailbreak/files/usr/share/psportal/leaf_key.pem
 /openwrt-psportal-jailbreak/files/usr/share/psportal/vulcan-launcher.apk
+/openwrt-psportal-jailbreak/files/usr/share/psportal/psportal-console.apk
 
 # Local backup copies of runtime assets (contains private keys): never commit or export
 /Runtime Assets/

@@ -180,11 +180,14 @@ msgstr "已安装（%s 字节）"
 msgid "Missing"
 msgstr "缺失"
 
+msgid "Not installed (optional)"
+msgstr "未安装（可选）"
+
 msgid "Upload Runtime Assets"
 msgstr "上传运行时资产"
 
-msgid "Upload the excluded ADB key pair, TLS leaf key and launcher APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically."
-msgstr "直接从电脑上传未随公开包分发的 ADB 密钥对、TLS 叶私钥与启动器 APK。文件将按正确权限安装，并自动刷新 payload 中的公钥与校验清单。"
+msgid "Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically."
+msgstr "直接从电脑上传未随公开包分发的 ADB 密钥对、TLS 叶私钥、启动器 APK 以及可选的 Portal 控制台 APK。文件将按正确权限安装，并自动刷新 payload 中的公钥与校验清单。"
 
 msgid "ADB private key (adbkey)"
 msgstr "ADB 私钥（adbkey）"
@@ -194,6 +197,9 @@ msgstr "ADB 公钥（adbkey.pub）"
 
 msgid "Launcher APK (vulcan-launcher.apk)"
 msgstr "启动器 APK（vulcan-launcher.apk）"
+
+msgid "Portal Console APK (optional, psportal-console.apk)"
+msgstr "Portal 控制台 APK（可选，psportal-console.apk）"
 
 msgid "TLS leaf private key (leaf_key.pem)"
 msgstr "TLS 叶私钥（leaf_key.pem）"
@@ -206,6 +212,9 @@ msgstr "ADB 密钥对：请同时上传 adbkey 与 adbkey.pub，使越狱 payloa
 
 msgid "TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem."
 msgstr "TLS：leaf_key.pem 必须与 server.pem 配对。更换证书时请同时上传两者；否则保留现有 server.pem。"
+
+msgid "Portal Console (optional): if psportal-console.apk is uploaded, it is installed and initialized automatically after root (volume+ and volume- opens the console)."
+msgstr "Portal 控制台（可选）：上传 psportal-console.apk 后，破解完成将自动安装并初始化（同时按音量+与音量-呼出控制台）。"
 
 msgid "Upload Selected Files"
 msgstr "上传所选文件"

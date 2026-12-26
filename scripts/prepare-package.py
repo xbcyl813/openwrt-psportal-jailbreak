@@ -25,10 +25,11 @@ FILES = [
     "adbkey",
     "adbkey.pub",
     "vulcan-launcher.apk",
+    "psportal-console.apk",
 ]
-# These three are optional at build time for public-source releases: they can be
+# These are optional at build time for public-source releases: they can be
 # supplied on the router AFTER installing the package with /usr/bin/psportal-assets.
-OPTIONAL = {"leaf_key.pem", "adbkey", "vulcan-launcher.apk"}
+OPTIONAL = {"leaf_key.pem", "adbkey", "vulcan-launcher.apk", "psportal-console.apk"}
 WWW = [
     "index.html",
     "v8prim.js",

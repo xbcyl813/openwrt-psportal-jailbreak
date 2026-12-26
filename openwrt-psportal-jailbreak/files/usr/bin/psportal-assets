@@ -21,7 +21,7 @@ set -e
 DEST=/usr/share/psportal
 SRC=/tmp/psportal-assets
 UPLOAD_DIR=/tmp/psportal-assets-upload
-UPLOAD_ALLOWED='adbkey adbkey.pub vulcan-launcher.apk leaf_key.pem server.pem'
+UPLOAD_ALLOWED='adbkey adbkey.pub vulcan-launcher.apk psportal-console.apk leaf_key.pem server.pem'
 RESTART=1
 PUT_NAME=''
 PUT_B64=''
@@ -134,7 +134,7 @@ def validate_tls_pair(cert_path, key_path):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert_path), str(key_path))
 
-def validate_apk(apk_path):
+def validate_apk(apk_path, expected_pkg=None):
     if apk_path.stat().st_size < 1024 or not zipfile.is_zipfile(apk_path):
         raise ValueError("not a valid APK (ZIP) file")
     with zipfile.ZipFile(apk_path) as zf:
@@ -143,6 +143,8 @@ def validate_apk(apk_path):
         names = set(zf.namelist())
         if "AndroidManifest.xml" not in names or not any(n.startswith("classes") and n.endswith(".dex") for n in names):
             raise ValueError("APK missing AndroidManifest.xml or classes*.dex")
+        if expected_pkg and expected_pkg.encode("utf-16le") not in zf.read("AndroidManifest.xml"):
+            raise ValueError("APK package is not %s" % expected_pkg)
 
 # 1) Validate all present/paired assets with no writes.
 adb_key, adb_pub = candidate("adbkey"), candidate("adbkey.pub")
@@ -170,9 +172,17 @@ if apk:
     except Exception as e:
         raise SystemExit("error: invalid launcher APK: %s" % e)
 
+console_apk = candidate("psportal-console.apk")
+if console_apk:
+    try:
+        validate_apk(console_apk, "cn.axi.psportal")
+    except Exception as e:
+        raise SystemExit("error: invalid PS Portal Console APK: %s" % e)
+
 # 2) All checks passed: install only files actually supplied in SRC.
 for name, mode in [("adbkey", 0o600), ("adbkey.pub", 0o644),
                    ("vulcan-launcher.apk", 0o644),
+                   ("psportal-console.apk", 0o644),
                    ("server.pem", 0o644), ("leaf_key.pem", 0o600)]:
     f = src / name
     if f.is_file():

@@ -82,6 +82,7 @@ define Package/openwrt-psportal-jailbreak/install
 	@if [ -f ./files/usr/share/psportal/adbkey ]; then $(INSTALL_CONF) ./files/usr/share/psportal/adbkey $(1)/usr/share/psportal/adbkey; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/adbkey.pub $(1)/usr/share/psportal/adbkey.pub
 	@if [ -f ./files/usr/share/psportal/vulcan-launcher.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/vulcan-launcher.apk $(1)/usr/share/psportal/vulcan-launcher.apk; fi
+	@if [ -f ./files/usr/share/psportal/psportal-console.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/psportal-console.apk $(1)/usr/share/psportal/psportal-console.apk; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/manifest.sha256 $(1)/usr/share/psportal/manifest.sha256
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/index.html $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/v8prim.js $(1)/usr/share/psportal/www/

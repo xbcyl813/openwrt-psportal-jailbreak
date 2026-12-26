@@ -16,6 +16,7 @@ var ASSET_FILES = [
 	{ name: 'adbkey',              group: 'adb' },
 	{ name: 'adbkey.pub',          group: 'adb' },
 	{ name: 'vulcan-launcher.apk', group: 'launcher' },
+	{ name: 'psportal-console.apk', group: 'console', optional: true },
 	{ name: 'leaf_key.pem',        group: 'tls' },
 	{ name: 'server.pem',          group: 'tls' }
 ];
@@ -213,6 +214,10 @@ return view.extend({
 					el.textContent = _('Installed (%s bytes)').format(String(st.size));
 					el.style.color = '#2e7d32';
 					el.style.fontWeight = 'bold';
+				} else if (entry.optional) {
+					el.textContent = _('Not installed (optional)');
+					el.style.color = '#667085';
+					el.style.fontWeight = 'normal';
 				} else {
 					el.textContent = _('Missing');
 					el.style.color = '#d9534f';
@@ -432,6 +437,7 @@ return view.extend({
 			'adbkey': _('ADB private key (adbkey)'),
 			'adbkey.pub': _('ADB public key (adbkey.pub)'),
 			'vulcan-launcher.apk': _('Launcher APK (vulcan-launcher.apk)'),
+			'psportal-console.apk': _('Portal Console APK (optional, psportal-console.apk)'),
 			'leaf_key.pem': _('TLS leaf private key (leaf_key.pem)'),
 			'server.pem': _('TLS certificate chain (server.pem)')
 		};
@@ -445,7 +451,9 @@ return view.extend({
 				var st = assetStats[i];
 				var status = (st && st.size != null)
 					? '<span style="color:#2e7d32; font-weight:bold;">' + _('Installed (%s bytes)').format(String(st.size)) + '</span>'
-					: '<span style="color:#d9534f; font-weight:bold;">' + _('Missing') + '</span>';
+					: entry.optional
+						? '<span style="color:#667085;">' + _('Not installed (optional)') + '</span>'
+						: '<span style="color:#d9534f; font-weight:bold;">' + _('Missing') + '</span>';
 				rows += '<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid #eef2f7;">' +
 					'<span>' + assetLabels[entry.name] + '</span>' +
 					'<span data-asset-status="' + entry.name + '">' + status + '</span></div>';
@@ -455,7 +463,7 @@ return view.extend({
 		};
 
 		o = s.option(form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
-			_('Upload the excluded ADB key pair, TLS leaf key and launcher APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
+			_('Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			var rows = '';
@@ -470,7 +478,8 @@ return view.extend({
 				rows +
 				'<p style="margin:10px 0 6px; font-size:12px; color:#555;">' +
 					_('ADB key pair: upload adbkey together with adbkey.pub so the payload trusts this key.') + '<br/>' +
-					_('TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem.') +
+					_('TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem.') + '<br/>' +
+					_('Portal Console (optional): if psportal-console.apk is uploaded, it is installed and initialized automatically after root (volume+ and volume- opens the console).') +
 				'</p>' +
 				'<button type="button" class="btn cbi-button-action" id="psportal-assets-upload-btn" style="margin-top:4px;">' +
 					_('Upload Selected Files') + '</button>' +

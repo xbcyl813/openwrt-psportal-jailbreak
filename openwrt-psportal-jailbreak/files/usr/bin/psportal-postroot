@@ -1,10 +1,12 @@
 #!/bin/sh
-# psportal-postroot -- automatic Vulcan Launcher installation after temporary root.
+# psportal-postroot -- automatic Vulcan Launcher + PS Portal Console setup after temporary root.
 #
 # Runs as a procd instance alongside pspp_server.py. Watches the server access
 # log for a Jailbreak page load (root_ui.js), resolves the Portal IP from UCI
 # portal_ip or the DHCP lease of portal_mac, waits for adbd on TCP/5555, then
 # connects using the bundled paired adbkey and installs the bundled launcher APK.
+# If the optional psportal-console.apk is present, installs and initializes it
+# too (permissions, accessibility hotkey, loopback ADB key authorization).
 #
 # Usage:
 #   psportal-postroot --watch   # long-running procd mode (default)
@@ -37,6 +39,14 @@ apk=$(uci_get "${CONF}.global.apk")
 [ -n "$apk" ] || apk="$SHARE/vulcan-launcher.apk"
 component=$(uci_get "${CONF}.global.launcher_component")
 [ -n "$component" ] || component="dev.vulcanlauncher/dev.vulcanlauncher.MainActivity"
+console_apk=$(uci_get "${CONF}.global.console_apk")
+[ -n "$console_apk" ] || console_apk="$SHARE/psportal-console.apk"
+console_pkg=$(uci_get "${CONF}.global.console_package")
+[ -n "$console_pkg" ] || console_pkg="cn.axi.psportal"
+console_activity=$(uci_get "${CONF}.global.console_activity")
+[ -n "$console_activity" ] || console_activity="cn.axi.psportal/.PortalLauncherActivity"
+sony_acc="com.playstation.qlite.services.audioservicehost/com.playstation.qlite.services.keydispatch.KeyDispatchService"
+console_acc="$console_pkg/cn.axi.psportal.PortalHotkeyService"
 portal_mac=$(uci_get "${CONF}.global.portal_mac" | tr 'a-f-' 'A-F:' | tr -d ' ')
 
 mkdir -p "$MARK_DIR" "$state_dir/adbhome/.android" 2>/dev/null || :
@@ -65,6 +75,68 @@ resolve_portal_ip() {
 
 port_open() {
 	python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" >/dev/null 2>&1
+}
+
+install_console() {
+	local ip="$1" dev="${1}:5555" rc present cur acc
+	[ "$(uci_get "${CONF}.global.auto_install_console")" != "0" ] || return 0
+	[ -f "$console_apk" ] || {
+		log "console APK not present: $console_apk (skipping optional console)"
+		return 0
+	}
+	[ -f "$MARK_DIR/console.${ip}" ] && {
+		log "console already initialized on $ip"
+		return 0
+	}
+
+	present=$(timeout 30 adb -s "$dev" shell pm path "$console_pkg" 2>/dev/null | tr -d '\r')
+	case "$present" in
+		package:*)
+			log "console $console_pkg already installed on $ip"
+			;;
+		*)
+			rc=0
+			timeout 180 adb -s "$dev" install -r "$console_apk" >/dev/null 2>&1 || rc=$?
+			if [ "$rc" -ne 0 ]; then
+				log "WARNING: console APK install failed (rc=$rc) on $ip"
+				return 1
+			fi
+			log "console APK installed on $ip"
+			;;
+	esac
+
+	# First-time initialization from Axixi2233/psportal-console README; all
+	# settings persist under /data and survive Portal reboots.
+	for cmd in \
+		"pm grant $console_pkg android.permission.WRITE_SECURE_SETTINGS" \
+		"appops set $console_pkg GET_USAGE_STATS allow" \
+		"appops set $console_pkg WRITE_SETTINGS allow" \
+		"settings put global adb_allowed_connection_time 0" \
+		"settings put global adb_wifi_enabled 1"; do
+		timeout 20 adb -s "$dev" shell "$cmd" >/dev/null 2>&1 || \
+			log "WARNING: console init command failed: $cmd"
+	done
+
+	# Preserve Sony's native KeyDispatchService when enabling the hotkey service.
+	cur=$(timeout 20 adb -s "$dev" shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')
+	case "$cur" in
+		''|null|none) acc="$sony_acc:$console_acc" ;;
+		*"$console_acc"*) acc="$cur" ;;
+		*) acc="$cur:$sony_acc:$console_acc" ;;
+	esac
+	timeout 20 adb -s "$dev" shell settings put secure enabled_accessibility_services "$acc" \
+		>/dev/null 2>&1 || log "WARNING: could not enable console accessibility service"
+	timeout 20 adb -s "$dev" shell settings put secure accessibility_enabled 1 \
+		>/dev/null 2>&1 || log "WARNING: could not enable accessibility"
+
+	# Authorize the console's own loopback ADB pubkey once; don't leave the
+	# console Activity in the foreground (Vulcan stays the HOME launcher).
+	timeout 40 adb -s "$dev" shell "logcat -c; am start -n $console_activity --ez trigger_tcp_pair true; sleep 1.5; PUB=\$(logcat -d -s PortalConsole:I | grep 'PORTAL_ADB_PUBKEY=' | tail -n 1 | sed 's/.*PORTAL_ADB_PUBKEY=//'); if [ -n \"\$PUB\" ]; then service call adb 1 i32 1 s16 \"\$PUB\"; fi; sleep 1; am force-stop $console_pkg" \
+		>/dev/null 2>&1 || log "WARNING: console loopback ADB pairing did not complete"
+
+	touch "$MARK_DIR/console.${ip}" 2>/dev/null || :
+	log "psportal-console installed and initialized on $ip"
+	return 0
 }
 
 install_for_ip() {
@@ -142,6 +214,7 @@ install_for_ip() {
 		fi
 	fi
 
+	install_console "$ip" || :
 	touch "$MARK_DIR/done.${ip}" 2>/dev/null || :
 	log "post-root automation complete for $ip"
 	return 0
