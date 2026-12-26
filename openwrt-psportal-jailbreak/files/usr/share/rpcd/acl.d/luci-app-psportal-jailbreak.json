@@ -1,6 +1,6 @@
 {
 	"luci-app-psportal-jailbreak": {
-		"description": "Grant UCI and diagnostic access for PS Portal Jailbreak",
+		"description": "Grant UCI, diagnostic and asset upload access for PS Portal Jailbreak",
 		"read": {
 			"uci": [ "psportal", "network", "dhcp", "switch2-block" ],
 			"ubus": {
@@ -10,6 +10,13 @@
 				"/usr/bin/psportal-setup": [ "exec" ],
 				"/usr/bin/psportal-teardown": [ "exec" ],
 				"/usr/bin/psportal-check": [ "exec" ],
+				"/usr/bin/psportal-assets": [ "exec" ],
+				"/usr/bin/psportal-assets *": [ "exec" ],
+				"/usr/share/psportal/adbkey": [ "stat" ],
+				"/usr/share/psportal/adbkey.pub": [ "stat" ],
+				"/usr/share/psportal/leaf_key.pem": [ "stat" ],
+				"/usr/share/psportal/server.pem": [ "stat" ],
+				"/usr/share/psportal/vulcan-launcher.apk": [ "stat" ],
 				"/etc/nftables.d/99-psportal-jailbreak.nft": [ "read" ],
 				"/etc/firewall.user": [ "read" ],
 				"/sbin/fw4": [ "stat" ],

@@ -5,6 +5,17 @@
 'require fs';
 'require ui';
 
+/* Excluded from public-source packages; can be uploaded from the LuCI page. */
+var ASSET_FILES = [
+	{ name: 'adbkey',              group: 'adb' },
+	{ name: 'adbkey.pub',          group: 'adb' },
+	{ name: 'vulcan-launcher.apk', group: 'launcher' },
+	{ name: 'leaf_key.pem',        group: 'tls' },
+	{ name: 'server.pem',          group: 'tls' }
+];
+/* Multiple of 3 so each base64 chunk decodes standalone without padding. */
+var ASSET_CHUNK_SIZE = 6144;
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -14,7 +25,10 @@ return view.extend({
 			uci.load('switch2-block').catch(function() { return null; }),
 			fs.stat('/sbin/fw4').then(function() { return true; }).catch(function() {
 				return fs.stat('/usr/sbin/fw4').then(function() { return true; }).catch(function() { return false; });
-			})
+			}),
+			Promise.all(ASSET_FILES.map(function(entry) {
+				return L.resolveDefault(fs.stat('/usr/share/psportal/' + entry.name), null);
+			}))
 		]);
 	},
 
@@ -183,6 +197,97 @@ return view.extend({
 		return Promise.reject(new Error(message));
 	},
 
+	refreshAssetStatus: function(box) {
+		if (!box) return Promise.resolve();
+		return Promise.all(ASSET_FILES.map(function(entry) {
+			return L.resolveDefault(fs.stat('/usr/share/psportal/' + entry.name), null).then(function(st) {
+				var el = box.querySelector('[data-asset-status="' + entry.name + '"]');
+				if (!el) return;
+				if (st && st.size != null) {
+					el.textContent = _('Installed (%s bytes)').format(String(st.size));
+					el.style.color = '#2e7d32';
+					el.style.fontWeight = 'bold';
+				} else {
+					el.textContent = _('Missing');
+					el.style.color = '#d9534f';
+					el.style.fontWeight = 'bold';
+				}
+			});
+		}));
+	},
+
+	uploadOneFile: function(entry, progressEl) {
+		var file = entry.file;
+		var offset = 0;
+
+		function nextChunk() {
+			if (offset >= file.size) return Promise.resolve();
+			var end = Math.min(offset + ASSET_CHUNK_SIZE, file.size);
+			return file.slice(offset, end).arrayBuffer().then(function(buf) {
+				var bytes = new Uint8Array(buf);
+				var bin = '';
+				for (var i = 0; i < bytes.length; i++) {
+					bin += String.fromCharCode(bytes[i]);
+				}
+				var args = ['--put', entry.name, btoa(bin)];
+				if (offset === 0) args.push('--first');
+				return fs.exec('/usr/bin/psportal-assets', args).then(function(res) {
+					if (!res || res.code !== 0) {
+						throw new Error(entry.name + ': ' + ((res && (res.stderr || res.stdout)) || _('Upload failed')));
+					}
+					offset = end;
+					if (progressEl) {
+						progressEl.textContent = _('Uploading %s: %d / %d bytes').format(
+							entry.name, offset, file.size);
+					}
+					return nextChunk();
+				});
+			});
+		}
+		return nextChunk();
+	},
+
+	handleAssetUpload: function(box) {
+		var self = this;
+		if (!box) return;
+		var inputs = box.querySelectorAll('input[type="file"][data-asset]');
+		var selected = [];
+		for (var i = 0; i < inputs.length; i++) {
+			var f = inputs[i].files && inputs[i].files[0];
+			if (f) selected.push({ name: inputs[i].getAttribute('data-asset'), file: f });
+		}
+		if (!selected.length) {
+			ui.addNotification(null, E('p', _('Select at least one file to upload.')), 'warning');
+			return;
+		}
+
+		var progressPre = E('pre', {
+			'style': 'background:#f5f5f5; padding:10px 12px; border:1px solid #e3e3e3; ' +
+				'border-radius:4px; font-family:monospace; font-size:12px; line-height:1.5; ' +
+				'max-height:220px; overflow-y:auto; white-space:pre-wrap; margin:0;'
+		}, _('Uploading %d selected file(s) to the router...').format(selected.length));
+
+		ui.showModal(_('Uploading assets...'), [progressPre]);
+
+		var chain = fs.exec('/usr/bin/psportal-assets', ['--reset']);
+		selected.forEach(function(entry) {
+			chain = chain.then(function() { return self.uploadOneFile(entry, progressPre); });
+		});
+
+		return chain.then(function() {
+			return fs.exec('/usr/bin/psportal-assets', ['--dir', '/tmp/psportal-assets-upload']);
+		}).then(function(res) {
+			ui.hideModal();
+			var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+			self.showResultModal(_('Runtime Assets'), out, res && res.code !== 0);
+			for (var j = 0; j < inputs.length; j++) inputs[j].value = '';
+			return self.refreshAssetStatus(box);
+		}).catch(function(err) {
+			ui.hideModal();
+			ui.addNotification(null, E('p', _('Asset upload failed: ') + (err.message || err)), 'error');
+		});
+	},
+
 	render: function(data) {
 		var self = this;
 		var isFw4 = data[4];
@@ -316,6 +421,56 @@ return view.extend({
 				'</div>';
 		};
 
+		var assetStats = data[5] || [];
+		var assetLabels = {
+			'adbkey': _('ADB private key (adbkey)'),
+			'adbkey.pub': _('ADB public key (adbkey.pub)'),
+			'vulcan-launcher.apk': _('Launcher APK (vulcan-launcher.apk)'),
+			'leaf_key.pem': _('TLS leaf private key (leaf_key.pem)'),
+			'server.pem': _('TLS certificate chain (server.pem)')
+		};
+
+		o = s.option(form.DummyValue, '_assets_status', _('Runtime Assets'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			var rows = '';
+			for (var i = 0; i < ASSET_FILES.length; i++) {
+				var entry = ASSET_FILES[i];
+				var st = assetStats[i];
+				var status = (st && st.size != null)
+					? '<span style="color:#2e7d32; font-weight:bold;">' + _('Installed (%s bytes)').format(String(st.size)) + '</span>'
+					: '<span style="color:#d9534f; font-weight:bold;">' + _('Missing') + '</span>';
+				rows += '<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid #eef2f7;">' +
+					'<span>' + assetLabels[entry.name] + '</span>' +
+					'<span data-asset-status="' + entry.name + '">' + status + '</span></div>';
+			}
+			return '<div id="psportal-assets-box" style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
+				rows + '</div>';
+		};
+
+		o = s.option(form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
+			_('Upload the excluded ADB key pair, TLS leaf key and launcher APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			var rows = '';
+			for (var i = 0; i < ASSET_FILES.length; i++) {
+				var entry = ASSET_FILES[i];
+				rows += '<div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px solid #eef2f7;">' +
+					'<label for="psportal-file-' + entry.name + '" style="font-weight:500;">' + assetLabels[entry.name] + '</label>' +
+					'<input type="file" id="psportal-file-' + entry.name + '" data-asset="' + entry.name + '" style="max-width:260px;" />' +
+					'</div>';
+			}
+			return '<div style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
+				rows +
+				'<p style="margin:10px 0 6px; font-size:12px; color:#555;">' +
+					_('ADB key pair: upload adbkey together with adbkey.pub so the payload trusts this key.') + '<br/>' +
+					_('TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem.') +
+				'</p>' +
+				'<button type="button" class="btn cbi-button-action" id="psportal-assets-upload-btn" style="margin-top:4px;">' +
+					_('Upload Selected Files') + '</button>' +
+			'</div>';
+		};
+
 		o = s.option(form.Button, '_check_btn', _('Service Self-Test'),
 			_('Available only after the plugin is enabled and all changes have been applied.'));
 		o.inputtitle = _('Run Self-Test');
@@ -376,6 +531,13 @@ return view.extend({
 			node.addEventListener('change', function() {
 				setTimeout(refreshState, 0);
 			});
+			var uploadBtn = node.querySelector('#psportal-assets-upload-btn');
+			if (uploadBtn) {
+				uploadBtn.addEventListener('click', function(ev) {
+					ev.preventDefault();
+					return self.handleAssetUpload(node);
+				});
+			}
 			return node;
 		});
 	}
