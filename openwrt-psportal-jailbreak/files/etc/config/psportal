@@ -8,9 +8,12 @@ config global 'global'
 	option portal_ip ''
 	option block_wan '1'
 	option fw_mode 'nftables_d'
-	# www-fw73: verified on FW 6.0.0 and 7.3.0 (rc.sh installs/open Vulcan).
-	# www: original qLiteOut 5.1.0 chain (switch with: uci set psportal.global.www=...)
+	# auto_chain=1 picks the exploit chain from the Portal update-check product ID:
+	#   5.x -> www/ (qLiteOut 5.1.0 chain); 6.x/7.x -> www-fw73/ (verified on 6.0.0/7.3.0).
+	# Set auto_chain=0 to force a single chain via www.
+	option auto_chain '1'
 	option www '/usr/share/psportal/www-fw73'
+	option www_legacy '/usr/share/psportal/www'
 	option jwt '/usr/share/psportal/info.json.jwt'
 	option cert '/usr/share/psportal/server.pem'
 	option key '/usr/share/psportal/leaf_key.pem'

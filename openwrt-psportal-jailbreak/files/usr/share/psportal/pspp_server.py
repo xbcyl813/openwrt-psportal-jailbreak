@@ -66,6 +66,15 @@ PAGE_FILES = {
     "/root_adb.js":           ("root_adb.js",         "application/javascript; charset=utf-8"),
     "/root_ui.js":            ("root_ui.js",          "application/javascript; charset=utf-8"),
 }
+# PSDevWiki "Update checks": the update manifest URL path identifies the
+# firmware generation before any exploit page is opened, so we can serve the
+# matching exploit chain automatically without touching UCI between devices.
+FW_PRODUCT_IDS = {
+    "SPbj9DUvXRwi1qEIL4CYeTN2u5s0Amn7": "legacy",   # < 5.0.0
+    "93rM7fmPV1EsxjyZBXguAQ0nONHDbiLJ": "legacy",   # 5.0.0 / 5.1.0
+    "M1zrjgm2VFNiAdesQ9RJWXY5ILZkhE0o": "fw73",     # >= 6.0.0
+    "KocLA7e43tqn05x2EwHzRpd8UbJrk1mu": "fw73",     # 6.0.0 BETA
+}
 NTP_EPOCH_1900 = 2208988800
 
 
@@ -220,9 +229,25 @@ def run_ntp(bind_ip: str) -> None:
 
 # ------------------------------------------------------------- HTTP/HTTPS --
 def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
-                 state_dir: str, apk_path: str | None, signin: str = "page"):
+                 state_dir: str, apk_path: str | None, signin: str = "page",
+                 www_legacy: str | None = None, chain_mode: str = "auto"):
+    auto_chain = (chain_mode == "auto" and bool(www_legacy)
+                  and os.path.isfile(os.path.join(www_legacy, "index.html")))
+    chain_dirs = {"fw73": www_dir}
+    if auto_chain:
+        chain_dirs["legacy"] = www_legacy
+    client_chains: dict[str, str] = {}
+    chain_lock = threading.Lock()
+
     class H(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def _www_for(self) -> str:
+            if not auto_chain:
+                return www_dir
+            with chain_lock:
+                chain = client_chains.get(self.client_address[0])
+            return chain_dirs.get(chain, www_dir)
 
         def _host(self) -> str:
             h = self.headers.get("Host", "").lower().rstrip(".")
@@ -263,7 +288,8 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                 pass
 
         def _serve_page(self, entry) -> None:
-            fpath = os.path.join(www_dir, entry[0])
+            cur_www = self._www_for()
+            fpath = os.path.join(cur_www, entry[0])
             if not os.path.isfile(fpath):
                 self._send(404)
                 return
@@ -325,6 +351,16 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
             if host == "dwc.dl.playstation.net":
                 if path.endswith("/info.json"):
                     log("    -> update manifest JWT")
+                    if auto_chain:
+                        pid = path.split("/dwc/prod/", 1)[-1].split("/", 1)[0]
+                        chain = FW_PRODUCT_IDS.get(pid)
+                        if chain:
+                            ip = self.client_address[0]
+                            with chain_lock:
+                                old = client_chains.get(ip)
+                                client_chains[ip] = chain
+                            if old != chain:
+                                log(f"    CHAIN {ip} -> {chain} (product={pid[:8]}...)")
                     self._send(200, jwt_bytes, "application/json")
                 elif path.endswith(".pup"):
                     self._send(404)
@@ -413,7 +449,12 @@ def main() -> None:
     ap.add_argument("--bind", default="192.168.4.1", help="HTTP/HTTPS/NTP bind IP")
     ap.add_argument("--dns-bind", default="192.168.4.1", help="DNS bind IP")
     ap.add_argument("--all", action="store_true", help="answer every A query with --gw (closed AP)")
-    ap.add_argument("--www", default="/usr/share/pspp/www")
+    ap.add_argument("--www", default="/usr/share/pspp/www-fw73",
+                    help="primary exploit assets (FW 6.x/7.x)")
+    ap.add_argument("--www-legacy", default="/usr/share/pspp/www",
+                    help="optional FW 5.x exploit assets for automatic chain selection")
+    ap.add_argument("--chain-mode", choices=("auto", "fixed"), default="auto",
+                    help="auto picks the chain from the Portal update-check product ID")
     ap.add_argument("--jwt", default="/usr/share/pspp/info.json.jwt")
     ap.add_argument("--cert", default="/usr/share/pspp/server.pem")
     ap.add_argument("--key", default="/usr/share/pspp/leaf_key.pem")
@@ -434,7 +475,10 @@ def main() -> None:
     threading.Thread(target=run_dns, args=(args.dns_bind, args.gw, args.all), daemon=True).start()
     threading.Thread(target=run_ntp, args=(args.bind,), daemon=True).start()
 
-    handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin)
+    handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin,
+                           args.www_legacy, args.chain_mode)
+    log(f"chain mode: {args.chain_mode} (fw73={args.www}, "
+        f"legacy={args.www_legacy if args.chain_mode == 'auto' else 'disabled'})")
     log(f"sign-in route: {'exploit page' if args.signin == 'page' else 'invalid_grant'}")
     httpd = Server((args.bind, 80), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
