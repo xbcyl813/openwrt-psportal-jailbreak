@@ -21,6 +21,12 @@ uci_delete() { command uci -q "delete" "$@" || :; }
 uci_del_list() { command uci -q "del_list" "$@" || :; }
 nft_delete() { command nft "delete" "$@" 2>/dev/null || :; }
 
+uhttpd_listen_fingerprint() {
+	uci -q show uhttpd 2>/dev/null |
+		grep -E 'listen_http|listen_https|redirect_https' |
+		sort
+}
+
 is_fw4() {
 	[ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1
 }
@@ -187,6 +193,8 @@ cleanup_network() {
 /etc/init.d/openwrt-psportal-jailbreak stop    >/dev/null 2>&1 || true
 /etc/init.d/openwrt-psportal-jailbreak disable >/dev/null 2>&1 || true
 
+UHTTPD_BEFORE=$(uhttpd_listen_fingerprint)
+
 cleanup_firewall
 cleanup_uhttpd
 cleanup_dhcp
@@ -197,6 +205,13 @@ uci set "${CONF}.global.enabled=0"
 uci commit "$CONF"
 
 /etc/init.d/dnsmasq restart
-/etc/init.d/uhttpd restart
+# Only restart uHTTPd when listen/redirect config actually changed, otherwise
+# restarting it aborts the LuCI XHR that invoked this script.
+UHTTPD_AFTER=$(uhttpd_listen_fingerprint)
+if [ "$UHTTPD_BEFORE" = "$UHTTPD_AFTER" ] && pgrep -x uhttpd >/dev/null 2>&1; then
+	log "uHTTPd listen config unchanged; skipping uhttpd restart"
+else
+	/etc/init.d/uhttpd restart
+fi
 /etc/init.d/firewall restart
 log "Restored (switch2_coexist=$SW2_ACTIVE). Reboot router if DNS/LuCI still looks stale."

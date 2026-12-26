@@ -2,8 +2,14 @@
 'require view';
 'require form';
 'require uci';
+'require rpc';
 'require fs';
 'require ui';
+
+/* Session-aware UCI commit: rpcd stores browser edits under a per-session
+ * directory (/tmp/run/rpcd/uci-<sid>/), so shell `/sbin/uci commit` from
+ * file.exec sees an empty staging area and silently does nothing. */
+var callUciCommit = rpc.declare({ object: 'uci', method: 'commit', params: ['config'] });
 
 /* Excluded from public-source packages; can be uploaded from the LuCI page. */
 var ASSET_FILES = [
@@ -490,11 +496,10 @@ return view.extend({
 		};
 
 		/* LuCI 24.10 View.handleSaveApply calls ui.changes.apply() without
-		 * returning its promise, which races with psportal-setup: the form
-		 * values live in /etc/.uci until uci commit, so setup's `uci -q get`
-		 * reads the OLD /etc/config/psportal and commits it back, wiping the
-		 * new settings. Take over the whole save+apply chain instead:
-		 * map.save() -> uci commit psportal -> psportal-setup/teardown.
+		 * returning its promise, which would race with psportal-setup and
+		 * produce a second "applying settings" indicator. Take over the
+		 * save+apply chain in the same ubus session:
+		 * map.save() -> uci.commit('psportal') -> psportal-setup/teardown.
 		 */
 		this.handleSaveApply = function(ev, mode) {
 			var curEnabled = enableOpt.formvalue('global');
@@ -512,10 +517,10 @@ return view.extend({
 
 			var cmd = curEnabled === '1' ? '/usr/bin/psportal-setup' : '/usr/bin/psportal-teardown';
 			return self.handleSave(ev).then(function() {
-				return fs.exec('/sbin/uci', ['commit', 'psportal']);
-			}).then(function(res) {
-				if (!res || res.code !== 0) {
-					throw new Error(((res && (res.stderr || res.stdout)) || _('Configuration command failed')));
+				return callUciCommit('psportal');
+			}).then(function(rc) {
+				if (rc !== 0 && rc !== undefined) {
+					throw new Error(_('Configuration command failed') + ': uci.commit=' + rc);
 				}
 				ui.showModal(_('Applying settings...'), [
 					E('p', { 'class': 'spinning' }, _('Calling %s to apply network, DHCP and firewall settings...').format(cmd))

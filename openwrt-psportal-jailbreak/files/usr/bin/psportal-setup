@@ -357,6 +357,12 @@ cleanup_dhcp
 cleanup_network
 
 # ------------------------------------------------------------------- apply ---
+uhttpd_listen_fingerprint() {
+	uci -q show uhttpd 2>/dev/null |
+		grep -E 'listen_http|listen_https|redirect_https' |
+		sort
+}
+
 apply_network() {
 	uci_delete network.pspp
 	uci set network.pspp='interface'
@@ -575,6 +581,8 @@ uci set "${CONF}.global.fw_mode=$FW_MODE"
 uci set "${CONF}.global.block_wan=$BLOCK_WAN"
 uci commit "$CONF"
 
+UHTTPD_BEFORE=$(uhttpd_listen_fingerprint)
+
 apply_network
 apply_dhcp
 apply_uhttpd
@@ -585,7 +593,14 @@ if ! ifstatus pspp 2>/dev/null | grep -q '"up": true'; then
 fi
 sleep 1
 /etc/init.d/dnsmasq restart
-/etc/init.d/uhttpd restart
+# Restarting uHTTPd kills the LuCI XHR that invoked this script. Only restart
+# when the actual listen/redirect config changed (first enable, teardown, etc.).
+UHTTPD_AFTER=$(uhttpd_listen_fingerprint)
+if [ "$UHTTPD_BEFORE" = "$UHTTPD_AFTER" ] && pgrep -x uhttpd >/dev/null 2>&1; then
+	log "uHTTPd listen config unchanged; skipping uhttpd restart"
+else
+	/etc/init.d/uhttpd restart
+fi
 /etc/init.d/firewall restart
 inject_nft_fallback "$FW_MODE"
 reload_proxy_fw
