@@ -72,11 +72,12 @@ start_service() {
 	procd_set_param respawn "${respawn_threshold:-3600}" "${respawn_timeout:-5}" "${respawn_retry:-5}"
 	procd_close_instance
 
-	# Watch for a completed temporary-root chain and install the bundled launcher
-	# automatically over wireless ADB with the paired adbkey.
-	local auto_install
-	config_get_bool auto_install global auto_install_launcher 1
-	if [ "$auto_install" = "1" ] && [ -x /usr/bin/psportal-postroot ]; then
+	# Watch for a completed temporary-root chain and install the enabled apps
+	# (Vulcan Launcher and/or PS Portal Console) over ADB with the paired adbkey.
+	local auto_launcher auto_console
+	config_get_bool auto_launcher global auto_install_launcher 1
+	config_get_bool auto_console global auto_install_console 1
+	if { [ "$auto_launcher" = "1" ] || [ "$auto_console" = "1" ]; } && [ -x /usr/bin/psportal-postroot ]; then
 		procd_open_instance "postroot"
 		procd_set_param command /usr/bin/psportal-postroot --watch
 		procd_set_param stdout 1

@@ -140,8 +140,16 @@ install_console() {
 }
 
 install_for_ip() {
-	local ip="$1" connected=0 i=0 rc
-	[ -n "$ip" ] || { log "cannot determine Portal IP; aborting launcher install"; return 1; }
+	local ip="$1" connected=0 i=0 rc want_launcher want_console
+	[ -n "$ip" ] || { log "cannot determine Portal IP; aborting post-root install"; return 1; }
+	want_launcher=$(uci_get "${CONF}.global.auto_install_launcher")
+	[ -n "$want_launcher" ] || want_launcher="1"
+	want_console=$(uci_get "${CONF}.global.auto_install_console")
+	[ -n "$want_console" ] || want_console="1"
+	if [ "$want_launcher" = "0" ] && [ "$want_console" = "0" ]; then
+		log "both auto-install options disabled; skipping post-root automation"
+		return 0
+	fi
 	log "Jailbreak page detected for $ip; waiting for adbd on ${ip}:5555"
 
 	while [ "$i" -lt 45 ]; do
@@ -161,7 +169,7 @@ install_for_ip() {
 		log "adb client missing; run preinstall/psportal-deps on the router"
 		return 1
 	fi
-	if [ ! -f "$apk" ]; then
+	if [ "$want_launcher" != "0" ] && [ ! -f "$apk" ]; then
 		log "launcher APK missing: $apk"
 		return 1
 	fi
@@ -179,50 +187,63 @@ install_for_ip() {
 		return 1
 	fi
 
-	pkg=${component%%/*}
-	[ -n "$pkg" ] || pkg="dev.vulcanlauncher"
-	# On FW 6.0.0/7.3.0 the fw73 chain's rc.sh installs and opens Vulcan by
-	# itself; do not run a second adb install (it can race rc.sh's pm install).
-	installed=$(timeout 30 adb -s "${ip}:5555" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
-	case "$installed" in
-		package:*)
-			log "launcher $pkg already installed on $ip (rc.sh or prior run)"
-			;;
-		*)
-			rc=0
-			timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
-			if [ "$rc" -ne 0 ]; then
-				log "adb install failed (rc=$rc) for $ip"
-				return 1
-			fi
-			log "launcher APK installed on $ip"
-			;;
-	esac
+	if [ "$want_launcher" = "0" ]; then
+		log "auto_install_launcher=0; skipping Vulcan Launcher on $ip"
+	else
+		pkg=${component%%/*}
+		[ -n "$pkg" ] || pkg="dev.vulcanlauncher"
+		# On FW 6.0.0/7.3.0 the fw73 chain's rc.sh installs and opens Vulcan by
+		# itself; do not run a second adb install (it can race rc.sh's pm install).
+		installed=$(timeout 30 adb -s "${ip}:5555" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
+		case "$installed" in
+			package:*)
+				log "launcher $pkg already installed on $ip (rc.sh or prior run)"
+				;;
+			*)
+				rc=0
+				timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
+				if [ "$rc" -ne 0 ]; then
+					log "adb install failed (rc=$rc) for $ip"
+					return 1
+				fi
+				log "launcher APK installed on $ip"
+				;;
+		esac
 
-	if [ -n "$component" ]; then
-		# FW 6.0.0 ignores `cmd package set-home-activity`; the persisted HOME
-		# role is granted through `cmd role add-role-holder`. Fall back to the
-		# older command for FW 5.1.0 where the role command may be absent.
-		if timeout 30 adb -s "${ip}:5555" shell cmd role add-role-holder \
-			android.app.role.HOME "$pkg" >/dev/null 2>&1; then
-			log "HOME role granted to $pkg on $ip"
-		elif timeout 30 adb -s "${ip}:5555" shell cmd package set-home-activity "$component" \
-			>/dev/null 2>&1; then
-			log "default launcher set to $component on $ip (fallback)"
-		else
-			log "WARNING: could not set default home activity to $component on $ip"
+		if [ -n "$component" ]; then
+			# FW 6.0.0 ignores `cmd package set-home-activity`; the persisted HOME
+			# role is granted through `cmd role add-role-holder`. Fall back to the
+			# older command for FW 5.1.0 where the role command may be absent.
+			if timeout 30 adb -s "${ip}:5555" shell cmd role add-role-holder \
+				android.app.role.HOME "$pkg" >/dev/null 2>&1; then
+				log "HOME role granted to $pkg on $ip"
+			elif timeout 30 adb -s "${ip}:5555" shell cmd package set-home-activity "$component" \
+				>/dev/null 2>&1; then
+				log "default launcher set to $component on $ip (fallback)"
+			else
+				log "WARNING: could not set default home activity to $component on $ip"
+			fi
 		fi
 	fi
 
-	install_console "$ip" || :
+	if [ "$want_console" = "0" ]; then
+		log "auto_install_console=0; skipping PS Portal Console on $ip"
+	else
+		install_console "$ip" || :
+	fi
 	touch "$MARK_DIR/done.${ip}" 2>/dev/null || :
 	log "post-root automation complete for $ip"
 	return 0
 }
 
 scan_once() {
+	local wl wc
 	[ "$(uci_get "${CONF}.global.enabled")" = "1" ] || return 0
-	[ "$(uci_get "${CONF}.global.auto_install_launcher")" != "0" ] || return 0
+	wl=$(uci_get "${CONF}.global.auto_install_launcher")
+	[ -n "$wl" ] || wl="1"
+	wc=$(uci_get "${CONF}.global.auto_install_console")
+	[ -n "$wc" ] || wc="1"
+	[ "$wl" = "0" ] && [ "$wc" = "0" ] && return 0
 	[ -f "$ACCESS_LOG" ] || return 0
 
 	local total seen new_lines hit ip fixed

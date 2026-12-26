@@ -239,3 +239,21 @@ msgstr "上传失败"
 
 msgid "Asset upload failed: "
 msgstr "资产上传失败："
+
+msgid "Auto-install Vulcan Launcher"
+msgstr "越狱后自动安装 Vulcan 启动器"
+
+msgid "Install Vulcan Launcher (dev.vulcanlauncher) over ADB and set it as the HOME launcher after temporary root. On FW 6.x/7.x the exploit chain itself also installs Vulcan; this switch controls the router-side ADB install and HOME role."
+msgstr "临时 root 后通过 ADB 安装 Vulcan Launcher（dev.vulcanlauncher）并设为默认桌面。6.x/7.x 固件的利用链自身也会安装 Vulcan；此开关控制路由器侧的 ADB 安装与 HOME 角色设置。"
+
+msgid "Auto-install PS Portal Console"
+msgstr "越狱后自动安装 Portal 控制台"
+
+msgid "Install PS Portal Console (cn.axi.psportal) and initialize permissions and the volume+/- hotkey after temporary root. Requires psportal-console.apk on the router; already installed apps are not re-initialized."
+msgstr "临时 root 后安装 Portal 控制台（cn.axi.psportal）并初始化权限与音量+/- 快捷键。需要路由器上存在 psportal-console.apk；已安装的应用不会重复初始化。"
+
+msgid "Auto-install Policy"
+msgstr "自动安装策略"
+
+msgid "At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation."
+msgstr "Vulcan 启动器与 Portal 控制台至少需启用一项，以便越狱后自动安装。"

@@ -112,6 +112,8 @@ return view.extend({
 		var savedPortal = uci.get('psportal', 'global', 'portal_ip') || '';
 		var savedBlockWan = uci.get('psportal', 'global', 'block_wan') || '1';
 		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
+		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
+		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
 
 		var curEnabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : savedEnabled;
 		var curMac = opts.macOpt ? opts.macOpt.formvalue('global') : savedMac;
@@ -120,6 +122,8 @@ return view.extend({
 		var curPortal = opts.portalOpt ? opts.portalOpt.formvalue('global') : savedPortal;
 		var curBlockWan = opts.blockWanOpt ? opts.blockWanOpt.formvalue('global') : savedBlockWan;
 		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
+		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
+		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
 
 		var changes = uci.changes();
 		var hasPending = changes && changes['psportal'] && Object.keys(changes['psportal']).length > 0;
@@ -132,7 +136,9 @@ return view.extend({
 			curSpoof !== savedSpoof ||
 			curPortal !== savedPortal ||
 			curBlockWan !== savedBlockWan ||
-			curFwMode !== savedFwMode
+			curFwMode !== savedFwMode ||
+			curAutoLauncher !== savedAutoLauncher ||
+			curAutoConsole !== savedAutoConsole
 		);
 	},
 
@@ -140,6 +146,12 @@ return view.extend({
 		if (!rootEl) return;
 		var enabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : '0';
 		this.setRowInteractive(this.getOptionRow(rootEl, 'fw_mode'), isFw4);
+		var warn = rootEl.querySelector('#psportal-autoinstall-warning');
+		if (warn) {
+			var al = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : '1';
+			var ac = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : '1';
+			warn.style.display = (al === '0' && ac === '0') ? 'block' : 'none';
+		}
 		var checkRow = this.getOptionRow(rootEl, '_check_btn');
 		if (checkRow) {
 			var canCheck = (enabled === '1') && !this.hasUnsavedConfig(opts);
@@ -423,6 +435,38 @@ return view.extend({
 			fwModeOpt = o;
 		}
 
+		o = s.option(form.Flag, 'auto_install_launcher', _('Auto-install Vulcan Launcher'),
+			_('Install Vulcan Launcher (dev.vulcanlauncher) over ADB and set it as the HOME launcher after temporary root. On FW 6.x/7.x the exploit chain itself also installs Vulcan; this switch controls the router-side ADB install and HOME role.'));
+		o.default = '1';
+		o.rmempty = false;
+		/* Existing router configs upgraded from older packages lack these
+		 * keys; treat an unset value as the default '1' (enabled). */
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'auto_install_launcher');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var autoLauncherOpt = o;
+
+		o = s.option(form.Flag, 'auto_install_console', _('Auto-install PS Portal Console'),
+			_('Install PS Portal Console (cn.axi.psportal) and initialize permissions and the volume+/- hotkey after temporary root. Requires psportal-console.apk on the router; already installed apps are not re-initialized.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'auto_install_console');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var autoConsoleOpt = o;
+
+		o = s.option(form.DummyValue, '_autoinstall_warning', _('Auto-install Policy'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div id="psportal-autoinstall-warning" style="display:none; padding:8px 12px; background:#fff5f5; border-left:4px solid #d9534f; border-radius:4px; color:#a94442; font-weight:bold; line-height:1.6;">' +
+				_('At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation.') +
+				'</div>';
+		};
+
 		o = s.option(form.DummyValue, '_usage_note', _('How to Trigger'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -501,7 +545,9 @@ return view.extend({
 			spoofOpt: spoofOpt,
 			portalOpt: portalOpt,
 			blockWanOpt: blockWanOpt,
-			fwModeOpt: fwModeOpt
+			fwModeOpt: fwModeOpt,
+			autoLauncherOpt: autoLauncherOpt,
+			autoConsoleOpt: autoConsoleOpt
 		};
 
 		/* LuCI 24.10 View.handleSaveApply calls ui.changes.apply() without
@@ -514,7 +560,12 @@ return view.extend({
 			var curEnabled = enableOpt.formvalue('global');
 			var curMac = String(macOpt.formvalue('global') || '').trim().toUpperCase();
 			var curSpoof = String(spoofOpt.formvalue('global') || '').trim();
+			var curAutoLauncher = autoLauncherOpt.formvalue('global');
+			var curAutoConsole = autoConsoleOpt.formvalue('global');
 
+			if (curAutoLauncher === '0' && curAutoConsole === '0') {
+				return self.showErrorModal(_('At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation.'));
+			}
 			if (curEnabled === '1') {
 				if (!curMac || curMac === '11:22:33:44:55:66') {
 					return self.showErrorModal(_('A valid PS Portal MAC address is required before enabling the plugin.'));

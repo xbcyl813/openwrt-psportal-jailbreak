@@ -19,6 +19,8 @@ config global 'global'
 	option key '/usr/share/psportal/leaf_key.pem'
 	option state_dir '/tmp/psportal'
 	option apk '/usr/share/psportal/vulcan-launcher.apk'
+	# auto_install_launcher / auto_install_console: independent post-root ADB
+	# install switches (LuCI). At least one must remain '1'.
 	option auto_install_launcher '1'
 	option launcher_component 'dev.vulcanlauncher/dev.vulcanlauncher.MainActivity'
 	# Optional PS Portal Console (cn.axi.psportal), https://github.com/Axixi2233/psportal-console
