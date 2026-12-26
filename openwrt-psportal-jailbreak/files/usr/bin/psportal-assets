@@ -68,47 +68,118 @@ fi
 
 [ -d "$SRC" ] || { echo "error: asset directory not found: $SRC" >&2; exit 1; }
 
-copy_file() {
-	local name="$1" mode="$2"
-	[ -f "$SRC/$name" ] || return 0
-	# BusyBox on OpenWrt 24.10 does not ship an install applet.
-	cp "$SRC/$name" "$DEST/$name" || return 1
-	chmod "$mode" "$DEST/$name" || return 1
-	echo "installed $DEST/$name ($mode)"
-}
+# Validate ALL supplied assets before writing ANY file to DEST, so a bad key or
+# APK cannot partially corrupt an existing installation. Uses only Python stdlib
+# (OpenWrt 24.10 ships neither cryptography/pyOpenSSL nor openssl CLI).
+python3 - "$SRC" "$DEST" <<'PY' || exit 1
+import base64, os, shutil, ssl, sys, zipfile
+from pathlib import Path
 
-verify_pair() {
-	# Use the standard-library SSL loader that pspp_server.py itself uses, so no
-	# third-party crypto package is required on OpenWrt (cryptography/pyOpenSSL
-	# are absent on 24.10.5). load_cert_chain fails if cert and key do not match.
-	python3 - "$1" "$2" <<'PY' || return 1
-import ssl, sys
-try:
+src, dest = Path(sys.argv[1]), Path(sys.argv[2])
+
+def candidate(name):
+    p = src / name
+    return p if p.is_file() else (dest / name if (dest / name).is_file() else None)
+
+def tlv(data, off):
+    tag = data[off]; off += 1
+    length = data[off]; off += 1
+    if length & 0x80:
+        n = length & 0x7f
+        length = int.from_bytes(data[off:off + n], "big"); off += n
+    return tag, data[off:off + length], off + length
+
+def children(data):
+    tag, body, _ = tlv(data, 0)
+    if tag != 0x30:
+        raise ValueError("expected ASN.1 SEQUENCE")
+    out = []
+    off = 0
+    while off < len(body):
+        t, v, off = tlv(body, off)
+        out.append((t, v))
+    return out
+
+def rsa_n_e_from_pem(pem_path):
+    text = pem_path.read_text(encoding="ascii")
+    lines = [l.strip() for l in text.splitlines() if not l.startswith("-----")]
+    der = base64.b64decode("".join(lines), validate=True)
+    items = children(der)
+    # PKCS#8 PrivateKeyInfo wraps a PKCS#1 RSAPrivateKey in an OCTET STRING.
+    for t, v in items:
+        if t == 0x04:
+            return rsa_n_e_from_pem_bytes(v)
+    ints = [int.from_bytes(v, "big") for t, v in items if t == 0x02]
+    if len(ints) < 3:
+        raise ValueError("unrecognized RSA private key format")
+    return ints[1], ints[2]
+
+def rsa_n_e_from_pem_bytes(der):
+    ints = [int.from_bytes(v, "big") for t, v in children(der) if t == 0x02]
+    if len(ints) < 3:
+        raise ValueError("unrecognized RSA private key format")
+    return ints[1], ints[2]
+
+def validate_adb_pair(key_path, pub_path):
+    n, e = rsa_n_e_from_pem(key_path)
+    line = pub_path.read_text(encoding="utf-8").strip().splitlines()[0]
+    blob = base64.b64decode(line.split()[0], validate=True)
+    n_le = n.to_bytes((n.bit_length() + 7) // 8, "big")[::-1]
+    e_le = e.to_bytes((e.bit_length() + 7) // 8, "big")[::-1]
+    if n_le not in blob or e_le not in blob:
+        raise ValueError("adbkey and adbkey.pub are not a matching pair")
+
+def validate_tls_pair(cert_path, key_path):
+    # Same stdlib SSL loader pspp_server.py uses; fails on mismatch/bad PEM.
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(sys.argv[1], sys.argv[2])
-except Exception as e:
-    print("certificate/key mismatch: %s" % e, file=sys.stderr)
-    sys.exit(1)
+    ctx.load_cert_chain(str(cert_path), str(key_path))
+
+def validate_apk(apk_path):
+    if apk_path.stat().st_size < 1024 or not zipfile.is_zipfile(apk_path):
+        raise ValueError("not a valid APK (ZIP) file")
+    with zipfile.ZipFile(apk_path) as zf:
+        if zf.testzip() is not None:
+            raise ValueError("APK archive failed CRC check")
+        names = set(zf.namelist())
+        if "AndroidManifest.xml" not in names or not any(n.startswith("classes") and n.endswith(".dex") for n in names):
+            raise ValueError("APK missing AndroidManifest.xml or classes*.dex")
+
+# 1) Validate all present/paired assets with no writes.
+adb_key, adb_pub = candidate("adbkey"), candidate("adbkey.pub")
+if adb_key or adb_pub:
+    if not (adb_key and adb_pub):
+        raise SystemExit("error: adbkey and adbkey.pub must be supplied as a pair")
+    try:
+        validate_adb_pair(adb_key, adb_pub)
+    except Exception as e:
+        raise SystemExit("error: invalid ADB key pair: %s" % e)
+
+cert, key = candidate("server.pem"), candidate("leaf_key.pem")
+if cert or key:
+    if not (cert and key):
+        raise SystemExit("error: server.pem and leaf_key.pem must be supplied as a pair")
+    try:
+        validate_tls_pair(cert, key)
+    except Exception as e:
+        raise SystemExit("error: server.pem and leaf_key.pem are not a matching pair: %s" % e)
+
+apk = candidate("vulcan-launcher.apk")
+if apk:
+    try:
+        validate_apk(apk)
+    except Exception as e:
+        raise SystemExit("error: invalid launcher APK: %s" % e)
+
+# 2) All checks passed: install only files actually supplied in SRC.
+for name, mode in [("adbkey", 0o600), ("adbkey.pub", 0o644),
+                   ("vulcan-launcher.apk", 0o644),
+                   ("server.pem", 0o644), ("leaf_key.pem", 0o600)]:
+    f = src / name
+    if f.is_file():
+        shutil.copyfile(str(f), str(dest / name))
+        os.chmod(str(dest / name), mode)
+        print("installed %s (%04o)" % (dest / name, mode))
 PY
-}
-
-copy_file adbkey 600
-copy_file adbkey.pub 644
-copy_file vulcan-launcher.apk 644
-
-# Validate BEFORE overwriting so a wrong key never replaces a working pair.
-if [ -f "$SRC/server.pem" ] && [ -f "$SRC/leaf_key.pem" ]; then
-	verify_pair "$SRC/server.pem" "$SRC/leaf_key.pem" || {
-		echo "error: supplied server.pem and leaf_key.pem are not a matching pair" >&2; exit 1; }
-	copy_file server.pem 644
-	copy_file leaf_key.pem 600
-elif [ -f "$SRC/leaf_key.pem" ]; then
-	if [ -f "$DEST/server.pem" ]; then
-		verify_pair "$DEST/server.pem" "$SRC/leaf_key.pem" || {
-			echo "error: supplied leaf_key.pem does not match installed server.pem; supply both as a pair" >&2; exit 1; }
-	fi
-	copy_file leaf_key.pem 600
-fi
 
 python3 - "$DEST" <<'PY'
 import hashlib, sys
