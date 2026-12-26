@@ -222,6 +222,9 @@ msgstr "正在向路由器上传 %d 个所选文件..."
 msgid "Uploading %s: %d / %d bytes"
 msgstr "正在上传 %s：%d / %d 字节"
 
+msgid "Configuration command failed"
+msgstr "配置命令失败"
+
 msgid "Upload failed"
 msgstr "上传失败"
 
