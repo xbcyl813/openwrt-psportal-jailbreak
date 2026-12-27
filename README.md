@@ -3,20 +3,29 @@
 > 把 [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) 的 PlayStation Portal 临时 Root 方案搬进 OpenWrt 路由器：无需 ESP32-C3 / Windows 热点，不创建 WiFi/SSID，只隔离 Portal 的 DNS/NTP，并按 MAC 切断其 WAN 访问。
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.0)
+[![Release v0.1.1](https://img.shields.io/badge/release-v0.1.1-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.1)
 
 支持 **OpenWrt 24.10.5（opkg / `.ipk`）** 与 **25.12.7（apk / `.apk`）**，含独立简体中文语言包 `luci-i18n-psportal-jailbreak-zh-cn`。上游资产同步记录见 [`UPSTREAM.json`](UPSTREAM.json)。
 
 ---
 
+## v0.1.1 变更
+
+- **新增可选 90DNS 模式**（`net_mode=dns_redirect`）：在默认全断 WAN 的 `block_wan` 之外，提供域名级分流，保留 Steam Link / Moonlight / RemoteLight 等第三方串流工具联网；真机验证 OTA 升级提示「需连接网络」且 `example.com` 仍可达。
+- **LuCI 双 Tab 布局**：主页面保留网络隔离模式、`block_wan`、`fw_mode` 与越狱/投递设置；新增「详细阻断规则」Tab 集中管理触发域、阻断域、DoH 域名/IP 黑名单及外部 DNS / DoT / IPv6 开关（使用 LuCI 原生 tab API，共享同一保存链路，中文 140/140）。
+- **规则全部配置化**：原硬编码的触发域、Sony/CDN 阻断后缀、16 条 DoH 域与 48 个 DoH 解析器 IP 全部预置到 `/etc/config/psportal`，可在页面增删；老配置首次运行 `psportal-setup` 自动迁移（旧 `block_domain` → `doh_domain`）。
+- **自检按模式自适应**：`psportal-check` 依 `net_mode` 与防绕过开关检查对应规则，`block_wan` `PASS=29 FAIL=0`、`dns_redirect` `PASS=38 FAIL=0`。
+
+---
+
 ## 功能特性
 
-- **单设备、单页管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）。
+- **单设备、双 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 负责全部域名/IP 规则。
 - **双链自动选择**：`auto_chain=1` 根据 Portal 更新检查返回的 product ID 自动分发 5.x 的 `www/` 链或 6.x / 7.3.0 的 `www-fw73/` 链；也可 `auto_chain=0` 固定单一链。
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **两种可选网络隔离模式**（`net_mode`，与 `luci-app-switch2-block` 思路一致）：
   - `block_wan`（默认，最安全）：MAC 级 fw4/nftables 或 fw3/iptables 规则，阻断 Portal 的全部 WAN 转发与 IPv6 ICMPv6，同时保留 LAN 侧通信；
-  - `dns_redirect`（90DNS 规则）：越狱触发域仍指向 `spoof_ip`，其余 PlayStation / Sony / CDN 域在本地重定向到 `127.0.0.1`，非 Sony 域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 强制阻断，默认 `list block_domain` 内置 16 条主流 DoH 域（含 `dns.google`、`cloudflare-dns.com`、`quad9.net`、`doh.pub`、`dns.alidns.com` 等），并内置约 50 个公共 DoH 解析器 IP/CIDR 按 MAC 阻断 TCP/UDP 443（防 `https://1.1.1.1/dns-query` 这类 IP 直连 DoH）；还可通过 `list block_ip` 追加任意 IPv4/CIDR 在所有端口阻断（例如硬编码的 Sony CDN IP）。
+  - `dns_redirect`（90DNS 规则）：`trigger_domain`（默认 4 条含 `dwc.dl.playstation.net`、`ca.account.sony.com`）指向 `spoof_ip`，`blocked_domain`（默认 9 条，含 `playstation.net`、`sony.com` 等根后缀通配）与 `doh_domain`（默认 16 条主流公共 DoH 域）在本地重定向到 `127.0.0.1`，其余域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）按 MAC 强制阻断，`doh_ip`（默认 48 个公共 DoH 解析器 IPv4/CIDR）按 MAC 阻断 TCP/UDP 443（防 `https://1.1.1.1/dns-query` 这类 IP 直连 DoH）；还可通过 `list block_ip` 追加任意 IPv4/CIDR 在所有端口阻断（例如硬编码的 Sony CDN IP）。更新清单 JWT 由路由器本地提供、不回源 Sony，故 Sony 侧更换服务器域名不影响阻断效果。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
 - **越狱后自动装应用**：通过配对 `adbkey` 连 `TCP:5555`，自动安装 **Vulcan Launcher**（`dev.vulcanlauncher`）和 **PS Portal Console**（`cn.axi.psportal`，见 [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)）；两个独立开关默认均开、至少保留一个开启；**不修改上游 `rc.sh`**。
 - **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
@@ -124,7 +133,9 @@ psportal-check
 
 ### 主要 UCI 选项（`/etc/config/psportal`）
 
-`enabled`、`portal_mac`、`lan_ip`、`spoof_ip`、`portal_ip`、`net_mode`、`block_domain`、`block_ip`、`block_wan`、`fw_mode`、`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`gate_on_ready`。
+`enabled`、`portal_mac`、`lan_ip`、`spoof_ip`、`portal_ip`、`net_mode`、`block_wan`、`fw_mode`、`trigger_domain`、`blocked_domain`、`doh_domain`、`doh_ip`、`block_ip`、`block_ext_dns`、`block_dot`、`block_ipv6`、`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`gate_on_ready`。
+
+LuCI 主页面负责启用、MAC/IP、网络隔离模式、`block_wan` 与 `fw_mode`；「详细阻断规则」Tab 管理全部 `dns_redirect` 规则（触发域 → `spoof_ip`、PlayStation/Sony 阻断域与 DoH 域 → `127.0.0.1`、外部 DNS/DoT/IPv6 开关、DoH 直连 IP 黑名单、自定义全端口 IP 阻断）。所有已知默认域名与 IP 均预置在 `/etc/config/psportal` 初始配置中，可直接在页面增删；老配置在首次运行 `psportal-setup` 时自动迁移（旧 `block_domain` 转为 `doh_domain`）。
 
 追加硬编码 Sony CDN IP 的示例（用主 LAN DNS 查询当前官方解析结果，按需加入后重跑 `psportal-setup`）：
 
@@ -172,7 +183,7 @@ CI 门禁确保公开树与 zip 不含 `adbkey`、`leaf_key.pem`、Android APK �
 2. **先设置、后启用**：没有合法 `portal_mac` 时服务拒绝启动；`postinst` 也会默认禁用服务。
 3. **opkg 整包升级**：`prerm` 会重置 `enabled` 并移除 `br-lan` 别名，升级前建议备份 `/etc/config/psportal`，装完回填并重跑 `psportal-setup`。
 4. **路由器时钟**：证书校验要求系统时间正确（2026–2035），时钟未同步会影响 TLS 验证。
-5. **`dns_redirect` 是黑名单模型**：内置 PlayStation / Sony / CDN 后缀、16 条主流 DoH 域、约 50 个公共 DoH 解析器 IP（仅 443）与外部 53/853、IPv6 阻断；但仍无法穷尽所有 DoH 出口、Akamai/AWS 动态 CDN IP 或未收录的更新域名，硬编码 Sony CDN IP 需通过 `list block_ip` 手工补齐；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight / RemoteLight 等第三方串流工具。
+5. **`dns_redirect` 是黑名单模型**：初始配置预置 4 条触发域、9 条 PlayStation / Sony / CDN 阻断域、16 条主流 DoH 域、48 个公共 DoH 解析器 IP（仅 443），以及外部 53/853、IPv6 阻断开关，均可在「详细阻断规则」Tab 增删；但仍无法穷尽所有 DoH 出口、Akamai/AWS 动态 CDN IP 或未收录的更新域名，硬编码 Sony CDN IP 需通过 `list block_ip` 手工补齐（避免大段 CDN，部分 Sony 主机与 Steam 共用 IP）；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight / RemoteLight 等第三方串流工具。
 6. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
 
 ---
