@@ -91,7 +91,7 @@ jobs:
           cp preinstall/psportal-deps dist/psportal-deps
           cp scripts/install-psportal-release.sh dist/install.sh
           chmod 755 dist/psportal-deps dist/install.sh
-          (cd dist && sha256sum *.ipk *.apk > SHA256SUMS)
+          (cd dist && sha256sum *."${FORMAT}" > SHA256SUMS)
           sed -e "s/@SDK_VER@/${SDK_VER}/g" -e "s/@FORMAT@/${FORMAT}/g" \
             scripts/INSTALL.public.txt > dist/INSTALL.txt
           (cd dist && zip -q -9 "$GITHUB_WORKSPACE/$ZIP" *)
