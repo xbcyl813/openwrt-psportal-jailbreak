@@ -15,10 +15,27 @@ config global 'global'
 	#                 reach the WAN so third-party streaming tools can connect.
 	#                 IPv6 and external DNS / DoT (53/853) stay blocked by MAC.
 	option net_mode 'block_wan'
-	# Optional extra domain suffixes blocked in dns_redirect mode (-> 127.0.0.1).
+	# Extra domain suffixes blocked in dns_redirect mode (-> 127.0.0.1).
 	# Built-in suffixes already cover playstation.net / playstation.com /
 	# sony.com / sonyentertainmentnetwork.com and PlayStation CDN aliases.
-	# list block_domain 'example-cdn.net'
+	# The default list below blocks common public DoH endpoints so Portal
+	# cannot bypass the DNS blacklist over HTTPS 443; add more as needed.
+	list block_domain 'dns.google'
+	list block_domain 'cloudflare-dns.com'
+	list block_domain 'quad9.net'
+	list block_domain 'adguard-dns.com'
+	list block_domain 'dns.adguard.com'
+	list block_domain 'nextdns.io'
+	list block_domain 'doh.opendns.com'
+	list block_domain 'doh.cleanbrowsing.org'
+	list block_domain 'dns.sb'
+	list block_domain 'doh.libredns.gr'
+	list block_domain 'doh.crypto.sx'
+	list block_domain 'doh.tiar.app'
+	list block_domain 'doh.pub'
+	list block_domain 'dns.alidns.com'
+	list block_domain 'dns.rubyfish.cn'
+	list block_domain 'doh.360.cn'
 	option fw_mode 'nftables_d'
 	# auto_chain=1 picks the exploit chain from the Portal update-check product ID:
 	#   5.x -> www/ (qLiteOut 5.1.0 chain); 6.x/7.x -> www-fw73/ (verified on 6.0.0/7.3.0).

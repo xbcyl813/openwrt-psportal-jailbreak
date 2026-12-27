@@ -16,7 +16,7 @@
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **两种可选网络隔离模式**（`net_mode`，与 `luci-app-switch2-block` 思路一致）：
   - `block_wan`（默认，最安全）：MAC 级 fw4/nftables 或 fw3/iptables 规则，阻断 Portal 的全部 WAN 转发与 IPv6 ICMPv6，同时保留 LAN 侧通信；
-  - `dns_redirect`（90DNS 规则）：越狱触发域仍指向 `spoof_ip`，其余 PlayStation / Sony / CDN 域在本地重定向到 `127.0.0.1`，非 Sony 域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 强制阻断，并支持 `block_domain` 追加自定义阻断后缀。
+  - `dns_redirect`（90DNS 规则）：越狱触发域仍指向 `spoof_ip`，其余 PlayStation / Sony / CDN 域在本地重定向到 `127.0.0.1`，非 Sony 域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 强制阻断，默认 `list block_domain` 已内置 16 条主流 DoH 域（含 `dns.google`、`cloudflare-dns.com`、`quad9.net`、`doh.pub`、`dns.alidns.com` 等）防止经 HTTPS 443 绕过，也可追加自定义后缀。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
 - **越狱后自动装应用**：通过配对 `adbkey` 连 `TCP:5555`，自动安装 **Vulcan Launcher**（`dev.vulcanlauncher`）和 **PS Portal Console**（`cn.axi.psportal`，见 [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)）；两个独立开关默认均开、至少保留一个开启；**不修改上游 `rc.sh`**。
 - **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
@@ -164,7 +164,7 @@ CI 门禁确保公开树与 zip 不含 `adbkey`、`leaf_key.pem`、Android APK �
 2. **先设置、后启用**：没有合法 `portal_mac` 时服务拒绝启动；`postinst` 也会默认禁用服务。
 3. **opkg 整包升级**：`prerm` 会重置 `enabled` 并移除 `br-lan` 别名，升级前建议备份 `/etc/config/psportal`，装完回填并重跑 `psportal-setup`。
 4. **路由器时钟**：证书校验要求系统时间正确（2026–2035），时钟未同步会影响 TLS 验证。
-5. **`dns_redirect` 是黑名单模型**：内置 PlayStation / Sony / CDN 后缀并阻断外部 53/853，但仍存在 DoH over 443 或遗漏更新/CDN 域名导致官方 OTA 的理论风险；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight 等第三方串流工具。
+5. **`dns_redirect` 是黑名单模型**：内置 PlayStation / Sony / CDN 后缀与 16 条主流 DoH 域，并阻断外部 53/853 与 IPv6；但按 IP 直连的 DoH（如 `https://1.1.1.1/dns-query`）、硬编码 Sony CDN IP 或遗漏的更新域名仍有理论绕过风险；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight / RemoteLight 等第三方串流工具。
 6. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
 
 ---
