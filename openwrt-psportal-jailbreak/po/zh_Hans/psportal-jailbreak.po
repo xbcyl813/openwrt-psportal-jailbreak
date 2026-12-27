@@ -33,8 +33,8 @@ msgstr "未启用"
 msgid "Enable Plugin"
 msgstr "启用插件"
 
-msgid "Apply the dedicated DNS channel and MAC-based WAN block after saving. Disabling restores the original router configuration."
-msgstr "保存后应用专用 DNS 通道与基于 MAC 的外网阻断；关闭后还原路由器原有配置。"
+msgid "Apply the dedicated DNS channel and the selected network isolation mode after saving. Disabling restores the original router configuration."
+msgstr "保存后应用专用 DNS 通道与所选网络隔离模式；关闭后还原路由器原有配置。"
 
 msgid "PS Portal MAC Address"
 msgstr "PS Portal MAC 地址"
@@ -87,8 +87,8 @@ msgstr "静态 IP 必须与主 LAN IP (%s.x) 处于同一网段。"
 msgid "Block PS Portal from WAN via Firewall"
 msgstr "通过防火墙阻断 PS Portal 访问外网"
 
-msgid "MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved."
-msgstr "基于 MAC 的 fw3/fw4 规则阻断 PS Portal 的全部外网转发与 IPv6 ICMPv6，防止 DoH / DoT / QUIC 绕过；保留与局域网设备的通信。"
+msgid "Only effective in Block WAN mode: MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved."
+msgstr "仅在「阻断 WAN」模式下生效：基于 MAC 的 fw3/fw4 规则阻断 PS Portal 的全部外网转发与 IPv6 ICMPv6，防止 DoH / DoT / QUIC 绕过；保留与局域网设备的通信。"
 
 msgid "fw4 Firewall Rule Mode"
 msgstr "fw4 防火墙规则模式"
@@ -344,3 +344,27 @@ msgstr "安装失败。"
 
 msgid "APK delivery failed: "
 msgstr "APK 投递失败："
+
+msgid "Network Isolation Mode"
+msgstr "网络隔离模式"
+
+msgid "Choose how to keep the Portal from receiving official firmware updates while allowing third-party streaming tools to reach the internet."
+msgstr "选择阻止 Portal 获取官方固件更新的方式，同时决定是否允许第三方串流工具访问互联网。"
+
+msgid "Block WAN (most secure)"
+msgstr "阻断 WAN（最安全）"
+
+msgid "DNS redirection (90DNS rules)"
+msgstr "DNS 重定向（90DNS 规则）"
+
+msgid "DNS Redirection Risk"
+msgstr "DNS 重定向风险提示"
+
+msgid "In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6 and external DNS / DoT (53/853) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection."
+msgstr "DNS 重定向模式下，PlayStation / Sony 域名在本地重定向（越狱触发域名指向专用通道 IP，其余 Sony 域名指向 127.0.0.1）；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 阻断。非 PlayStation 域名可访问互联网，第三方串流工具因此可以联网；但若有遗漏的 Sony 更新/CDN 域名，仍可能触发官方固件升级。需要最高保护时请选择「阻断 WAN」。"
+
+msgid "Extra 90DNS Blocked Domains"
+msgstr "附加 90DNS 阻断域名"
+
+msgid "Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes."
+msgstr "仅在「DNS 重定向」模式下生效：在内置 PlayStation / Sony / CDN 后缀之外，额外重定向到 127.0.0.1 的域名后缀。"

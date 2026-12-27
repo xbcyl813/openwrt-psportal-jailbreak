@@ -15,7 +15,7 @@ CONFIG=/etc/config/psportal
 start_service() {
 	config_load psportal
 
-	local enabled mac spoof_ip www www_legacy auto_chain chain_mode jwt cert key apk state_dir gate_on_ready
+	local enabled mac spoof_ip www www_legacy auto_chain chain_mode jwt cert key apk state_dir gate_on_ready net_mode
 	config_get_bool enabled global enabled 0
 	[ "$enabled" = "1" ] || return 0
 
@@ -30,6 +30,7 @@ start_service() {
 	config_get apk         global apk         ""
 	config_get state_dir   global state_dir   "/tmp/psportal"
 	config_get_bool gate_on_ready global gate_on_ready 1
+	config_get net_mode      global net_mode      "block_wan"
 	chain_mode="fixed"
 	[ "$auto_chain" = "1" ] && chain_mode="auto"
 
@@ -60,12 +61,22 @@ start_service() {
 
 	mkdir -p "$state_dir"
 
+	append_block_domain_param() {
+		[ -n "$1" ] && procd_append_param command --block-domain "$1"
+	}
+
 	procd_open_instance
 	procd_set_param command "$PROG" "$SCRIPT" \
 		--gw "$spoof_ip" --bind "$spoof_ip" --dns-bind "$spoof_ip" \
 		--www "$www" --www-legacy "$www_legacy" --chain-mode "$chain_mode" \
 		--jwt "$jwt" --cert "$cert" --key "$key" \
-		--state-dir "$state_dir" --all
+		--state-dir "$state_dir"
+	if [ "$net_mode" = "dns_redirect" ]; then
+		procd_append_param command --dns-mode redirect
+		config_list_foreach global block_domain append_block_domain_param
+	else
+		procd_append_param command --all
+	fi
 	[ -n "$apk" ] && [ -f "$apk" ] && procd_append_param command --apk "$apk"
 	[ "$gate_on_ready" = "1" ] && procd_append_param command --gate-on-ready --status-file "$state_dir/portal_state.json"
 	procd_set_param stdout 1

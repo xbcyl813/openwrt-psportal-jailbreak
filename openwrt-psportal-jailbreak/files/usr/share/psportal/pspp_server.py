@@ -4,7 +4,7 @@ pspp_server.py — OpenWrt port of the psportal-root ESP32-C3 fake-network appli
 
 One process provides everything the PS Portal sees while joining the isolated
 AP (default 192.168.4.1/24):
-  UDP :53   DNS   — A queries -> --gw (--all) or selective interception
+  UDP :53   DNS   — --dns-mode all (A -> --gw) | selective | redirect (90DNS)
   UDP :123  SNTP  — stratum-2 reply with real router time
   TCP :80   HTTP  — Host + path dispatcher (mirrors main/http_server.c)
   TCP :443  HTTPS — same dispatcher, trusted leaf -> eMudhra -> emSign root
@@ -16,7 +16,9 @@ OpenWrt differences from 7_3_0_WIP/pspp_server.py:
   * all asset / state paths are CLI options (router has no project tree)
   * explicit --bind / --dns-bind (bind only to the isolated AP interface IP)
   * --all reproduces the ESP32 closed-AP DNS behaviour; selective mode also
-    intercepts telemetry / SSO / captive-portal hosts covered by the leaf SANs
+    intercepts telemetry / SSO / captive-portal hosts covered by the leaf SANs;
+    redirect mode (90DNS) keeps trigger hosts on --gw, blocks the remaining
+    PlayStation / Sony hosts to 127.0.0.1 and passes all other domains through
   * /launcher.apk optional file serving (replaces apk_store.c flash partition)
   * larger listen backlog and clean SIGTERM handling for procd
   * state/logs under --state-dir (defaults to /tmp/pspp, tmpfs)
@@ -63,6 +65,20 @@ SAN_HOSTS = {
     "connectivitycheck.platform.hicloud.com",
 }
 INTERCEPT_HOSTS = SAN_HOSTS | PROBE_HOSTS
+# 90DNS-style block suffixes used by --dns-mode redirect: every PlayStation /
+# Sony endpoint other than the trigger hosts above is sent to 127.0.0.1 so the
+# Portal cannot fetch an official firmware manifest/PUP, while unrelated domains
+# pass through to the WAN (for third-party streaming tools).
+BLOCK_SUFFIXES = (
+    "playstation.net",
+    "playstation.com",
+    "sony.com",
+    "sonyentertainmentnetwork.com",
+    "playstation.net.edgesuite.net",
+    "playstation.com.edgesuite.net",
+    "playstation.net.akamaized.net",
+)
+BLOCK_IP = "127.0.0.1"
 CHEAP_PATHS = {"/_beacon", "/_hb", "/_report", "/favicon.ico"}
 ASSET_SUFFIXES = (".js", ".css", ".json", ".wasm", ".png", ".webp", ".svg", ".txt")
 TELEMETRY_OK = b'{"status":"OK"}'
@@ -199,25 +215,49 @@ def os_resolve(pkt: bytes, name: str | None):
     return bytes(resp)
 
 
-def run_dns(bind_ip: str, gw_ip: str, redirect_all: bool) -> None:
+def classify_dns_name(name: str | None, dns_mode: str,
+                      extra_blocks: tuple[str, ...] = ()) -> str:
+    """Classify a DNS name into 'trigger', 'block' or 'pass'."""
+    if name is None:
+        return "pass"
+    if dns_mode == "all":
+        return "trigger"
+    hit_trigger = any(name == h or name.endswith("." + h) for h in INTERCEPT_HOSTS)
+    if hit_trigger:
+        return "trigger"
+    if dns_mode == "redirect":
+        suffixes = BLOCK_SUFFIXES + tuple(extra_blocks)
+        if any(name == s or name.endswith("." + s) for s in suffixes if s):
+            return "block"
+    return "pass"
+
+
+def run_dns(bind_ip: str, gw_ip: str, redirect_all: bool,
+            dns_mode: str = "all", extra_blocks: tuple[str, ...] = ()) -> None:
+    if redirect_all:
+        dns_mode = "all"
     gw = socket.inet_aton(gw_ip)
+    block_ip = socket.inet_aton(BLOCK_IP)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((bind_ip, 53))
-    log(f"DNS  {bind_ip}:53 mode={'ALL' if redirect_all else 'selective'} -> {gw_ip}")
+    log(f"DNS  {bind_ip}:53 mode={dns_mode} -> {gw_ip} "
+        f"(90DNS block={BLOCK_IP}, extra={len(extra_blocks)})")
     while True:
         try:
             pkt, peer = s.recvfrom(512)
         except OSError:
             continue
         name, _ = dns_qname_qtype(pkt)
-        hit = redirect_all or (name is not None and any(
-            name == h or name.endswith("." + h) for h in INTERCEPT_HOSTS))
-        if hit:
-            resp, _ = dns_reply(pkt, gw)
+        action = classify_dns_name(name, dns_mode, extra_blocks)
+        if action in ("trigger", "block"):
+            target = gw if action == "trigger" else block_ip
+            resp, _ = dns_reply(pkt, target)
             if resp:
                 s.sendto(resp, peer)
-                log(f"DNS  {name or '?'} -> {gw_ip} ({peer[0]})")
+                tag = "trigger" if action == "trigger" else "90DNS block"
+                log(f"DNS  {name or '?'} -> {gw_ip if action == 'trigger' else BLOCK_IP} "
+                    f"({tag}, {peer[0]})")
             continue
         try:
             resp = os_resolve(pkt, name)
@@ -682,6 +722,13 @@ def main() -> None:
     ap.add_argument("--bind", default="192.168.4.1", help="HTTP/HTTPS/NTP bind IP")
     ap.add_argument("--dns-bind", default="192.168.4.1", help="DNS bind IP")
     ap.add_argument("--all", action="store_true", help="answer every A query with --gw (closed AP)")
+    ap.add_argument("--dns-mode", choices=("all", "selective", "redirect"), default="all",
+                    help="DNS policy: all = every A -> --gw; selective = trigger hosts only, "
+                         "others passed through; redirect = 90DNS (trigger hosts -> --gw, "
+                         "other PlayStation/Sony hosts -> 127.0.0.1, others passed through)")
+    ap.add_argument("--block-domain", action="append", default=[],
+                    help="extra domain suffix to block to 127.0.0.1 in redirect mode "
+                         "(repeatable)")
     ap.add_argument("--www", default="/usr/share/pspp/www-fw73",
                     help="primary exploit assets (FW 6.x/7.x)")
     ap.add_argument("--www-legacy", default="/usr/share/pspp/www",
@@ -720,7 +767,9 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: stop.set())
 
     cert_mtime = os.path.getmtime(args.cert) if os.path.isfile(args.cert) else 0.0
-    threading.Thread(target=run_dns, args=(args.dns_bind, args.gw, args.all), daemon=True).start()
+    threading.Thread(target=run_dns,
+                     args=(args.dns_bind, args.gw, args.all, args.dns_mode,
+                           tuple(args.block_domain)), daemon=True).start()
     threading.Thread(target=run_ntp, args=(args.bind, cert_mtime), daemon=True).start()
 
     handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin,

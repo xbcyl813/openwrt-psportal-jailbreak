@@ -72,7 +72,7 @@ cleanup_firewall() {
 		if grep -q "^$FW_BEGIN$" "$FW_USER" && grep -q "^$FW_END$" "$FW_USER"; then
 			sed -i "/^$FW_BEGIN$/,/^$FW_END$/d" "$FW_USER"
 		fi
-		sed -i '/Block_PSPortal_IPv6_Input/d; /Block_PSPortal_All_Forward/d' "$FW_USER"
+		sed -i '/Block_PSPortal_/d' "$FW_USER"
 	fi
 	uci_delete firewall.psportal_fw_user
 	uci commit firewall
@@ -89,10 +89,12 @@ cleanup_firewall() {
 		nft_delete chain inet fw4 psportal_block_forward 2>/dev/null
 	else
 		if command -v ip6tables >/dev/null 2>&1; then
-			ip6tables -S INPUT 2>/dev/null | grep "Block_PSPortal_IPv6_Input" | sed 's/^-A /-D /' | while read -r rule; do ip6tables $rule 2>/dev/null; done
+			for chain in INPUT FORWARD; do
+				ip6tables -S "$chain" 2>/dev/null | grep "Block_PSPortal_" | sed 's/^-A /-D /' | while read -r rule; do ip6tables $rule 2>/dev/null; done
+			done
 		fi
 		if command -v iptables >/dev/null 2>&1; then
-			iptables -S FORWARD 2>/dev/null | grep "Block_PSPortal_All_Forward" | sed 's/^-A /-D /' | while read -r rule; do iptables $rule 2>/dev/null; done
+			iptables -S FORWARD 2>/dev/null | grep "Block_PSPortal_" | sed 's/^-A /-D /' | while read -r rule; do iptables $rule 2>/dev/null; done
 		fi
 	fi
 }

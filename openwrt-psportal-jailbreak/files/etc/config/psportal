@@ -7,6 +7,18 @@ config global 'global'
 	option spoof_ip ''
 	option portal_ip ''
 	option block_wan '1'
+	# net_mode:
+	#   block_wan    (default) MAC-level full WAN block; strongest OTA protection.
+	#   dns_redirect 90DNS-style selective blocking: PlayStation domains are
+	#                 redirected locally (trigger hosts -> spoof_ip, all other
+	#                 Sony/PlayStation hosts -> 127.0.0.1), other domains can
+	#                 reach the WAN so third-party streaming tools can connect.
+	#                 IPv6 and external DNS / DoT (53/853) stay blocked by MAC.
+	option net_mode 'block_wan'
+	# Optional extra domain suffixes blocked in dns_redirect mode (-> 127.0.0.1).
+	# Built-in suffixes already cover playstation.net / playstation.com /
+	# sony.com / sonyentertainmentnetwork.com and PlayStation CDN aliases.
+	# list block_domain 'example-cdn.net'
 	option fw_mode 'nftables_d'
 	# auto_chain=1 picks the exploit chain from the Portal update-check product ID:
 	#   5.x -> www/ (qLiteOut 5.1.0 chain); 6.x/7.x -> www-fw73/ (verified on 6.0.0/7.3.0).

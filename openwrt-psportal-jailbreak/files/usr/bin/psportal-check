@@ -9,6 +9,8 @@ mac=$(uci -q get "${CONF}.global.portal_mac" 2>/dev/null || :)
 lan_ip=$(uci -q get "${CONF}.global.lan_ip" 2>/dev/null || :)
 spoof_ip=$(uci -q get "${CONF}.global.spoof_ip" 2>/dev/null || :)
 block_wan=$(uci -q get "${CONF}.global.block_wan" 2>/dev/null || :)
+net_mode=$(uci -q get "${CONF}.global.net_mode" 2>/dev/null || :)
+[ -n "$net_mode" ] || net_mode="block_wan"
 sw2=$(uci -q get switch2-block.global.enabled 2>/dev/null || :)
 sw2_ip=$(uci -q get switch2-block.global.spoof_ip 2>/dev/null || :)
 
@@ -17,6 +19,7 @@ echo "enabled      : ${enabled:-0}"
 echo "portal_mac   : ${mac:-<unset>}"
 echo "lan_ip       : ${lan_ip:-<unset>}"
 echo "spoof_ip     : ${spoof_ip:-<unset>}"
+echo "net_mode     : ${net_mode}"
 echo "block_wan    : ${block_wan:-1}"
 echo "switch2-block: ${sw2:-0} (spoof_ip=${sw2_ip:-<unset>})"
 
@@ -70,6 +73,21 @@ if command -v nslookup >/dev/null 2>&1; then
 	check "A $dns_probe -> $spoof_ip" \
 		"nslookup '$dns_probe' '$spoof_ip' 2>/dev/null | grep -E '^Address[^:]*:[[:space:]]*${spoof_ip}\$'"
 	check "AAAA returns no IPv6 address" "! aaaa_leak_detected"
+	if [ "$net_mode" = "dns_redirect" ]; then
+		for blocked in update.playstation.net gs2.ww.prod.dl.playstation.net.edgesuite.net; do
+			check "90DNS A $blocked -> 127.0.0.1" \
+				"nslookup '$blocked' '$spoof_ip' 2>/dev/null | grep -E '^Address[^:]*:[[:space:]]*127\.0\.0\.1\$'"
+			check "90DNS AAAA $blocked returns no IPv6 address" \
+				"! (nslookup -type=AAAA '$blocked' '$spoof_ip' 2>/dev/null || nslookup -q=AAAA '$blocked' '$spoof_ip' 2>/dev/null) | grep -qE '^[[:space:]]*[0-9a-fA-F:]+:[0-9a-fA-F:]+'"
+		done
+		pass_out=$(nslookup example.com "$spoof_ip" 2>/dev/null || :)
+		if printf '%s\n' "$pass_out" | grep -qE '^Address[^:]*:[[:space:]]*([0-9]{1,3}\.){3}[0-9]{1,3}'; then
+			check "non-PlayStation domain passes through (not spoofed or 90DNS-blocked)" \
+				"! printf '%s\n' \"\$pass_out\" | grep -qE '^Address[^:]*:[[:space:]]*(${spoof_ip}|127\.0\.0\.1)\$'"
+		else
+			echo "[WARN] upstream DNS temporarily unavailable; passthrough not verifiable right now"
+		fi
+	fi
 else
 	echo "[SKIP] nslookup unavailable"
 fi
@@ -109,20 +127,37 @@ check "main dnsmasq still running" "pidof dnsmasq >/dev/null 2>&1"
 check "main uHTTPd (LuCI) still running" "pidof uhttpd >/dev/null 2>&1"
 
 echo ""
-echo "=== FIREWALL WAN BLOCK (MAC $mac) ==="
-if [ "$block_wan" != "1" ]; then
-	echo "[WARN] block_wan=0: Portal WAN block disabled"
+echo "=== FIREWALL WAN POLICY (MAC $mac, net_mode=$net_mode) ==="
+ruleset() { (nft list ruleset 2>/dev/null || iptables -S FORWARD 2>/dev/null; ip6tables -S INPUT 2>/dev/null; ip6tables -S FORWARD 2>/dev/null); }
+if [ "$net_mode" = "dns_redirect" ]; then
+	if [ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1; then
+		prefix="fw4"
+	else
+		prefix="fw3"
+	fi
+	check "$prefix Block_PSPortal_IPv6_Input active" \
+		"ruleset | grep -q 'Block_PSPortal_IPv6_Input'"
+	check "$prefix Block_PSPortal_IPv6_Forward active" \
+		"ruleset | grep -q 'Block_PSPortal_IPv6_Forward'"
+	check "$prefix Block_PSPortal_Ext_DNS active" \
+		"ruleset | grep -q 'Block_PSPortal_Ext_DNS'"
+	check "$prefix Block_PSPortal_DoT active" \
+		"ruleset | grep -q 'Block_PSPortal_DoT'"
+	check "Block_PSPortal_All_Forward intentionally absent" \
+		"! ruleset | grep -q 'Block_PSPortal_All_Forward'"
+elif [ "$block_wan" != "1" ]; then
+	echo "[WARN] net_mode=block_wan with block_wan=0: Portal WAN block disabled"
 else
 	if [ -x /sbin/fw4 ] || command -v fw4 >/dev/null 2>&1; then
 		check "fw4 Block_PSPortal_All_Forward active" \
-			"nft list ruleset 2>/dev/null | grep -q 'Block_PSPortal_All_Forward'"
+			"ruleset | grep -q 'Block_PSPortal_All_Forward'"
 		check "fw4 Block_PSPortal_IPv6_Input active" \
-			"nft list ruleset 2>/dev/null | grep -q 'Block_PSPortal_IPv6_Input'"
+			"ruleset | grep -q 'Block_PSPortal_IPv6_Input'"
 	else
 		check "fw3 Block_PSPortal_All_Forward active" \
-			"iptables -S FORWARD 2>/dev/null | grep -q 'Block_PSPortal_All_Forward'"
+			"ruleset | grep -q 'Block_PSPortal_All_Forward'"
 		check "fw3 Block_PSPortal_IPv6_Input active" \
-			"ip6tables -S INPUT 2>/dev/null | grep -q 'Block_PSPortal_IPv6_Input'"
+			"ruleset | grep -q 'Block_PSPortal_IPv6_Input'"
 	fi
 fi
 

@@ -111,6 +111,7 @@ return view.extend({
 		var savedSpoof = uci.get('psportal', 'global', 'spoof_ip') || '';
 		var savedPortal = uci.get('psportal', 'global', 'portal_ip') || '';
 		var savedBlockWan = uci.get('psportal', 'global', 'block_wan') || '1';
+		var savedNetMode = uci.get('psportal', 'global', 'net_mode') || 'block_wan';
 		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
 		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
 		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
@@ -122,6 +123,7 @@ return view.extend({
 		var curSpoof = opts.spoofOpt ? opts.spoofOpt.formvalue('global') : savedSpoof;
 		var curPortal = opts.portalOpt ? opts.portalOpt.formvalue('global') : savedPortal;
 		var curBlockWan = opts.blockWanOpt ? opts.blockWanOpt.formvalue('global') : savedBlockWan;
+		var curNetMode = opts.netModeOpt ? (opts.netModeOpt.formvalue('global') || savedNetMode) : savedNetMode;
 		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
 		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
 		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
@@ -138,6 +140,7 @@ return view.extend({
 			curSpoof !== savedSpoof ||
 			curPortal !== savedPortal ||
 			curBlockWan !== savedBlockWan ||
+			curNetMode !== savedNetMode ||
 			curFwMode !== savedFwMode ||
 			curAutoLauncher !== savedAutoLauncher ||
 			curAutoConsole !== savedAutoConsole ||
@@ -148,7 +151,13 @@ return view.extend({
 	syncUiState: function(rootEl, opts, isFw4) {
 		if (!rootEl) return;
 		var enabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : '0';
+		var netMode = opts.netModeOpt ? (opts.netModeOpt.formvalue('global') || 'block_wan') : 'block_wan';
+		var isRedirect = (netMode === 'dns_redirect');
 		this.setRowInteractive(this.getOptionRow(rootEl, 'fw_mode'), isFw4);
+		this.setRowInteractive(this.getOptionRow(rootEl, 'block_wan'), !isRedirect);
+		this.setRowInteractive(this.getOptionRow(rootEl, 'block_domain'), isRedirect);
+		var modeWarn = rootEl.querySelector('#psportal-netmode-warning');
+		if (modeWarn) modeWarn.style.display = isRedirect ? 'block' : 'none';
 		var warn = rootEl.querySelector('#psportal-autoinstall-warning');
 		if (warn) {
 			var al = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : '1';
@@ -448,7 +457,7 @@ return view.extend({
 		};
 
 		o = s.option(form.Flag, 'enabled', _('Enable Plugin'),
-			_('Apply the dedicated DNS channel and MAC-based WAN block after saving. Disabling restores the original router configuration.'));
+			_('Apply the dedicated DNS channel and the selected network isolation mode after saving. Disabling restores the original router configuration.'));
 		o.rmempty = false;
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var enableOpt = o;
@@ -521,11 +530,37 @@ return view.extend({
 		};
 		var portalOpt = o;
 
+		o = s.option(form.ListValue, 'net_mode', _('Network Isolation Mode'),
+			_('Choose how to keep the Portal from receiving official firmware updates while allowing third-party streaming tools to reach the internet.'));
+		o.value('block_wan', _('Block WAN (most secure)'));
+		o.value('dns_redirect', _('DNS redirection (90DNS rules)'));
+		o.default = 'block_wan';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'net_mode');
+			return (v === null || v === undefined || v === '') ? 'block_wan' : v;
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var netModeOpt = o;
+
+		o = s.option(form.DummyValue, '_netmode_warning', _('DNS Redirection Risk'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div id="psportal-netmode-warning" style="display:none; padding:8px 12px; background:#fff8e6; border-left:4px solid #d97706; border-radius:4px; line-height:1.6;">' +
+				_('In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6 and external DNS / DoT (53/853) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection.') +
+				'</div>';
+		};
+
 		o = s.option(form.Flag, 'block_wan', _('Block PS Portal from WAN via Firewall'),
-			_('MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved.'));
+			_('Only effective in Block WAN mode: MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved.'));
 		o.default = '1';
 		o.rmempty = false;
 		var blockWanOpt = o;
+
+		o = s.option(form.DynamicList, 'block_domain', _('Extra 90DNS Blocked Domains'),
+			_('Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes.'));
+		o.placeholder = 'example-cdn.net';
+		var blockDomainOpt = o;
 
 		var fwModeOpt = null;
 		if (isFw4) {
@@ -677,6 +712,8 @@ return view.extend({
 			spoofOpt: spoofOpt,
 			portalOpt: portalOpt,
 			blockWanOpt: blockWanOpt,
+			netModeOpt: netModeOpt,
+			blockDomainOpt: blockDomainOpt,
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,
 			autoConsoleOpt: autoConsoleOpt,
