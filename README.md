@@ -16,13 +16,13 @@
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **两种可选网络隔离模式**（`net_mode`，与 `luci-app-switch2-block` 思路一致）：
   - `block_wan`（默认，最安全）：MAC 级 fw4/nftables 或 fw3/iptables 规则，阻断 Portal 的全部 WAN 转发与 IPv6 ICMPv6，同时保留 LAN 侧通信；
-  - `dns_redirect`（90DNS 规则）：越狱触发域仍指向 `spoof_ip`，其余 PlayStation / Sony / CDN 域在本地重定向到 `127.0.0.1`，非 Sony 域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 强制阻断，默认 `list block_domain` 已内置 16 条主流 DoH 域（含 `dns.google`、`cloudflare-dns.com`、`quad9.net`、`doh.pub`、`dns.alidns.com` 等）防止经 HTTPS 443 绕过，也可追加自定义后缀。
+  - `dns_redirect`（90DNS 规则）：越狱触发域仍指向 `spoof_ip`，其余 PlayStation / Sony / CDN 域在本地重定向到 `127.0.0.1`，非 Sony 域名可正常访问 WAN，便于第三方串流工具联网；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 强制阻断，默认 `list block_domain` 内置 16 条主流 DoH 域（含 `dns.google`、`cloudflare-dns.com`、`quad9.net`、`doh.pub`、`dns.alidns.com` 等），并内置约 50 个公共 DoH 解析器 IP/CIDR 按 MAC 阻断 TCP/UDP 443（防 `https://1.1.1.1/dns-query` 这类 IP 直连 DoH）；还可通过 `list block_ip` 追加任意 IPv4/CIDR 在所有端口阻断（例如硬编码的 Sony CDN IP）。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
 - **越狱后自动装应用**：通过配对 `adbkey` 连 `TCP:5555`，自动安装 **Vulcan Launcher**（`dev.vulcanlauncher`）和 **PS Portal Console**（`cn.axi.psportal`，见 [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)）；两个独立开关默认均开、至少保留一个开启；**不修改上游 `rc.sh`**。
 - **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
 - **实时就绪门控**：`psportal-status` 每 6 秒评估 L0–L3 并原子写 `/tmp/psportal/portal_state.json`。就绪时 `info.json` 返回合法 6.0.0 签名清单，Portal 判定「已是最新」，不会反复弹更新页或「请连接互联网」；Portal 重启后 `ready=false` 自动恢复越狱页，**必须重新越狱，不提供持久跳过**。
 - **从插件向 Portal 投递 APK**：LuCI 同源 `POST /cgi-bin/psportal-deliver`，经 `/tmp/psportal` tmpfs 中转后 `adb push` + `pm install -r`，HTTP/HTTPS 均可，上限 200 MB，两端临时文件在 `finally` 中清除，**APK 不落 overlay flash**。
-- **自检**：`psportal-check` 覆盖 DNS/端口/服务存活/防火墙策略/共存/后装应用/就绪门控/APK 投递；`dns_redirect` 模式额外核验 90DNS 分流、非 Sony 域透传与外部 53/853 阻断。
+- **自检**：`psportal-check` 覆盖 DNS/端口/服务存活/防火墙策略/共存/后装应用/就绪门控/APK 投递；`dns_redirect` 模式额外核验 90DNS 分流、非 Sony 域透传、外部 53/853 与 DoH IP 阻断。
 
 ---
 
@@ -124,7 +124,15 @@ psportal-check
 
 ### 主要 UCI 选项（`/etc/config/psportal`）
 
-`enabled`、`portal_mac`、`lan_ip`、`spoof_ip`、`portal_ip`、`net_mode`、`block_domain`、`block_wan`、`fw_mode`、`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`gate_on_ready`。
+`enabled`、`portal_mac`、`lan_ip`、`spoof_ip`、`portal_ip`、`net_mode`、`block_domain`、`block_ip`、`block_wan`、`fw_mode`、`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`gate_on_ready`。
+
+追加硬编码 Sony CDN IP 的示例（用主 LAN DNS 查询当前官方解析结果，按需加入后重跑 `psportal-setup`）：
+
+```sh
+nslookup dwc.dl.playstation.net 192.168.10.1
+uci add_list psportal.global.block_ip='<官方 IP 或 CIDR>'
+uci commit psportal && psportal-setup
+```
 
 ---
 
@@ -164,7 +172,7 @@ CI 门禁确保公开树与 zip 不含 `adbkey`、`leaf_key.pem`、Android APK �
 2. **先设置、后启用**：没有合法 `portal_mac` 时服务拒绝启动；`postinst` 也会默认禁用服务。
 3. **opkg 整包升级**：`prerm` 会重置 `enabled` 并移除 `br-lan` 别名，升级前建议备份 `/etc/config/psportal`，装完回填并重跑 `psportal-setup`。
 4. **路由器时钟**：证书校验要求系统时间正确（2026–2035），时钟未同步会影响 TLS 验证。
-5. **`dns_redirect` 是黑名单模型**：内置 PlayStation / Sony / CDN 后缀与 16 条主流 DoH 域，并阻断外部 53/853 与 IPv6；但按 IP 直连的 DoH（如 `https://1.1.1.1/dns-query`）、硬编码 Sony CDN IP 或遗漏的更新域名仍有理论绕过风险；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight / RemoteLight 等第三方串流工具。
+5. **`dns_redirect` 是黑名单模型**：内置 PlayStation / Sony / CDN 后缀、16 条主流 DoH 域、约 50 个公共 DoH 解析器 IP（仅 443）与外部 53/853、IPv6 阻断；但仍无法穷尽所有 DoH 出口、Akamai/AWS 动态 CDN IP 或未收录的更新域名，硬编码 Sony CDN IP 需通过 `list block_ip` 手工补齐；追求「绝不升级」请保持默认 `block_wan`。PS Portal 的 PS5 串流与 PSN 登录依赖 PlayStation 域，因此该模式下仍无法通过官方链路串流 PS5，主要面向 Steam Link / Moonlight / RemoteLight 等第三方串流工具。
 6. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
 
 ---

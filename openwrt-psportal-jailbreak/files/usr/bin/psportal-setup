@@ -22,8 +22,10 @@
 #   MAC-based fw3/fw4 rules modeled on switch2-block:
 #     net_mode=block_wan    (default) all WAN forwarding + IPv6 ICMPv6 DROP
 #     net_mode=dns_redirect 90DNS-style: PlayStation domains blocked at DNS,
-#                           IPv6 and external DNS / DoT (53/853) DROP by MAC,
-#                           other IPv4 WAN traffic allowed for streaming tools
+#                           IPv6, external DNS / DoT (53/853) and IP-literal
+#                           public DoH endpoints (TCP/UDP 443) DROP by MAC,
+#                           optional UCI list block_ip (IPv4/CIDR) DROP on all
+#                           ports; other IPv4 WAN traffic allowed for streaming
 
 set -e
 . /lib/functions.sh
@@ -230,6 +232,41 @@ case "$NET_MODE" in
 	block_wan|dns_redirect) ;;
 	*) die "invalid net_mode: $NET_MODE (expected block_wan|dns_redirect)" ;;
 esac
+
+# Public DoH resolver IPv4 addresses / CIDRs. An IP-literal DoH endpoint such
+# as https://1.1.1.1/dns-query never performs a DNS lookup, so the domain
+# blacklist cannot stop it. Only TCP/UDP 443 is blocked for the Portal MAC;
+# normal HTTPS to third-party streaming hosts stays untouched.
+DOH_BLOCK_IPS="1.1.1.1 1.0.0.1 1.1.1.2 1.0.0.2 1.1.1.3 1.0.0.3 104.16.248.249 104.16.249.249 \
+8.8.8.8 8.8.4.4 \
+9.9.9.9 9.9.9.10 9.9.9.11 149.112.112.9 149.112.112.10 149.112.112.11 149.112.112.112 \
+94.140.14.14 94.140.15.15 94.140.14.15 94.140.15.16 \
+208.67.222.222 208.67.220.220 208.67.222.220 208.67.220.222 146.112.41.2 \
+185.228.168.9 185.228.169.9 185.228.168.10 185.228.168.11 185.228.168.168 \
+45.90.28.0/22 37.252.249.233 45.11.104.186 \
+185.222.222.222 45.11.45.11 116.202.176.26 194.242.2.2 \
+223.5.5.5 223.6.6.6 1.12.12.12 120.53.53.53 119.29.29.29 182.254.116.116 175.24.154.66 \
+101.91.111.153 106.63.24.74 36.99.170.86"
+
+# Optional user-supplied IPv4 / CIDR destinations to block for the Portal MAC
+# on all ports (e.g. hardcoded Sony / PlayStation CDN IP segments).
+valid_ipv4_cidr() {
+	echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$'
+}
+EXTRA_BLOCK_IPS=""
+for ip in $(uci_list_get "$CONF" global block_ip); do
+	valid_ipv4_cidr "$ip" || die "invalid block_ip entry: $ip (expected IPv4 address or CIDR)"
+	EXTRA_BLOCK_IPS="$EXTRA_BLOCK_IPS $ip"
+done
+
+nft_set_literal() {
+	local first=1 item out=""
+	for item in "$@"; do
+		[ -n "$item" ] || continue
+		if [ "$first" -eq 1 ]; then out="$item"; first=0; else out="$out, $item"; fi
+	done
+	printf '%s' "$out"
+}
 PORTAL_IP="${PORTAL_IP_OPT:-$(uci -q get "${CONF}.global.portal_ip" 2>/dev/null || :)}"
 
 # ----------------------------------------------------------------- cleanup ---
@@ -523,7 +560,12 @@ ensure_fw_user_include() {
 }
 
 apply_dns_redirect_firewall() {
-	log "Using net_mode=dns_redirect (90DNS; MAC $MAC; IPv6 + external 53/853 blocked)"
+	log "Using net_mode=dns_redirect (90DNS; MAC $MAC; IPv6 + external 53/853 + DoH IPs blocked)"
+	local doh_set custom_set
+	doh_set=$(nft_set_literal $DOH_BLOCK_IPS)
+	custom_set=""
+	[ -z "$EXTRA_BLOCK_IPS" ] || custom_set=$(nft_set_literal $EXTRA_BLOCK_IPS)
+
 	if is_fw4; then
 		if [ "$FW_MODE" = "nftables_d" ]; then
 			mkdir -p /etc/nftables.d
@@ -539,6 +581,11 @@ apply_dns_redirect_firewall() {
 				echo "	ether saddr $MAC udp dport 53 ip daddr != $SPOOF_IP counter drop comment \"Block_PSPortal_Ext_DNS\""
 				echo "	ether saddr $MAC tcp dport 53 ip daddr != $SPOOF_IP counter drop comment \"Block_PSPortal_Ext_DNS\""
 				echo "	ether saddr $MAC tcp dport 853 counter drop comment \"Block_PSPortal_DoT\""
+				echo "	ether saddr $MAC ip daddr { $doh_set } tcp dport 443 counter drop comment \"Block_PSPortal_DoH_IP\""
+				echo "	ether saddr $MAC ip daddr { $doh_set } udp dport 443 counter drop comment \"Block_PSPortal_DoH_IP\""
+				if [ -n "$custom_set" ]; then
+					echo "	ether saddr $MAC ip daddr { $custom_set } counter drop comment \"Block_PSPortal_Block_IP\""
+				fi
 				echo "}"
 			} > "$NFT_D_FILE"
 		else
@@ -552,6 +599,11 @@ apply_dns_redirect_firewall() {
 				echo "nft insert rule inet fw4 forward ether saddr $MAC udp dport 53 ip daddr != $SPOOF_IP counter drop comment \"Block_PSPortal_Ext_DNS\""
 				echo "nft insert rule inet fw4 forward ether saddr $MAC tcp dport 53 ip daddr != $SPOOF_IP counter drop comment \"Block_PSPortal_Ext_DNS\""
 				echo "nft insert rule inet fw4 forward ether saddr $MAC tcp dport 853 counter drop comment \"Block_PSPortal_DoT\""
+				echo "nft insert rule inet fw4 forward ether saddr $MAC ip daddr { $doh_set } tcp dport 443 counter drop comment \"Block_PSPortal_DoH_IP\""
+				echo "nft insert rule inet fw4 forward ether saddr $MAC ip daddr { $doh_set } udp dport 443 counter drop comment \"Block_PSPortal_DoH_IP\""
+				if [ -n "$custom_set" ]; then
+					echo "nft insert rule inet fw4 forward ether saddr $MAC ip daddr { $custom_set } counter drop comment \"Block_PSPortal_Block_IP\""
+				fi
 				echo "$FW_END"
 			} >> "$FW_USER"
 		fi
@@ -566,6 +618,13 @@ apply_dns_redirect_firewall() {
 			echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -p udp --dport 53 ! -d $SPOOF_IP -m comment --comment \"Block_PSPortal_Ext_DNS\" -j DROP"
 			echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -p tcp --dport 53 ! -d $SPOOF_IP -m comment --comment \"Block_PSPortal_Ext_DNS\" -j DROP"
 			echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -p tcp --dport 853 -m comment --comment \"Block_PSPortal_DoT\" -j DROP"
+			for ip in $DOH_BLOCK_IPS; do
+				echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -d $ip -p tcp --dport 443 -m comment --comment \"Block_PSPortal_DoH_IP\" -j DROP"
+				echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -d $ip -p udp --dport 443 -m comment --comment \"Block_PSPortal_DoH_IP\" -j DROP"
+			done
+			for ip in $EXTRA_BLOCK_IPS; do
+				echo "command -v iptables >/dev/null 2>&1 && iptables -I FORWARD -m mac --mac-source $MAC -d $ip -m comment --comment \"Block_PSPortal_Block_IP\" -j DROP"
+			done
 			echo "$FW_END"
 		} >> "$FW_USER"
 	fi

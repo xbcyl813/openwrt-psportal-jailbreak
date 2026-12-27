@@ -156,6 +156,7 @@ return view.extend({
 		this.setRowInteractive(this.getOptionRow(rootEl, 'fw_mode'), isFw4);
 		this.setRowInteractive(this.getOptionRow(rootEl, 'block_wan'), !isRedirect);
 		this.setRowInteractive(this.getOptionRow(rootEl, 'block_domain'), isRedirect);
+		this.setRowInteractive(this.getOptionRow(rootEl, 'block_ip'), isRedirect);
 		var modeWarn = rootEl.querySelector('#psportal-netmode-warning');
 		if (modeWarn) modeWarn.style.display = isRedirect ? 'block' : 'none';
 		var warn = rootEl.querySelector('#psportal-autoinstall-warning');
@@ -547,7 +548,7 @@ return view.extend({
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			return '<div id="psportal-netmode-warning" style="display:none; padding:8px 12px; background:#fff8e6; border-left:4px solid #d97706; border-radius:4px; line-height:1.6;">' +
-				_('In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6 and external DNS / DoT (53/853) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection.') +
+				_('In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6, external DNS / DoT (53/853) and IP-literal public DoH endpoints (443) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection.') +
 				'</div>';
 		};
 
@@ -561,6 +562,11 @@ return view.extend({
 			_('Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes.'));
 		o.placeholder = 'example-cdn.net';
 		var blockDomainOpt = o;
+
+		o = s.option(form.DynamicList, 'block_ip', _('Extra 90DNS Blocked IPs / CIDRs'),
+			_('Only effective in DNS redirection mode: additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports (e.g. hardcoded Sony / PlayStation CDN IPs). Public DoH resolver IPs are blocked on port 443 automatically.'));
+		o.placeholder = '23.62.176.13 or 23.62.176.0/24';
+		var blockIpOpt = o;
 
 		var fwModeOpt = null;
 		if (isFw4) {
@@ -714,6 +720,7 @@ return view.extend({
 			blockWanOpt: blockWanOpt,
 			netModeOpt: netModeOpt,
 			blockDomainOpt: blockDomainOpt,
+			blockIpOpt: blockIpOpt,
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,
 			autoConsoleOpt: autoConsoleOpt,

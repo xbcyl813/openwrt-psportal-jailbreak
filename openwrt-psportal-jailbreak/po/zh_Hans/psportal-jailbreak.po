@@ -360,11 +360,17 @@ msgstr "DNS 重定向（90DNS 规则）"
 msgid "DNS Redirection Risk"
 msgstr "DNS 重定向风险提示"
 
-msgid "In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6 and external DNS / DoT (53/853) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection."
-msgstr "DNS 重定向模式下，PlayStation / Sony 域名在本地重定向（越狱触发域名指向专用通道 IP，其余 Sony 域名指向 127.0.0.1）；IPv6 与外部 DNS / DoT（53/853）仍按 MAC 阻断。非 PlayStation 域名可访问互联网，第三方串流工具因此可以联网；但若有遗漏的 Sony 更新/CDN 域名，仍可能触发官方固件升级。需要最高保护时请选择「阻断 WAN」。"
+msgid "In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6, external DNS / DoT (53/853) and IP-literal public DoH endpoints (443) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection."
+msgstr "DNS 重定向模式下，PlayStation / Sony 域名在本地重定向（越狱触发域名指向专用通道 IP，其余 Sony 域名指向 127.0.0.1）；IPv6、外部 DNS / DoT（53/853）以及直连 IP 的公共 DoH 端点（443）仍按 MAC 阻断。非 PlayStation 域名可访问互联网，第三方串流工具因此可以联网；但若有遗漏的 Sony 更新/CDN 域名，仍可能触发官方固件升级。需要最高保护时请选择「阻断 WAN」。"
 
 msgid "Extra 90DNS Blocked Domains"
 msgstr "附加 90DNS 阻断域名"
 
 msgid "Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes."
 msgstr "仅在「DNS 重定向」模式下生效：在内置 PlayStation / Sony / CDN 后缀之外，额外重定向到 127.0.0.1 的域名后缀。"
+
+msgid "Extra 90DNS Blocked IPs / CIDRs"
+msgstr "附加 90DNS 阻断 IP / 网段"
+
+msgid "Only effective in DNS redirection mode: additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports (e.g. hardcoded Sony / PlayStation CDN IPs). Public DoH resolver IPs are blocked on port 443 automatically."
+msgstr "仅在「DNS 重定向」模式下生效：对 PS Portal 的 MAC 在所有端口丢弃到指定 IPv4 地址或 CIDR 网段的流量（例如硬编码的 Sony / PlayStation CDN IP）。公共 DoH 解析器 IP 的 443 端口已自动阻断。"

@@ -143,6 +143,12 @@ if [ "$net_mode" = "dns_redirect" ]; then
 		"ruleset | grep -q 'Block_PSPortal_Ext_DNS'"
 	check "$prefix Block_PSPortal_DoT active" \
 		"ruleset | grep -q 'Block_PSPortal_DoT'"
+	check "$prefix Block_PSPortal_DoH_IP active" \
+		"ruleset | grep -q 'Block_PSPortal_DoH_IP'"
+	if [ -n "$(uci -q get "${CONF}.global.block_ip" 2>/dev/null || :)" ]; then
+		check "$prefix Block_PSPortal_Block_IP active" \
+			"ruleset | grep -q 'Block_PSPortal_Block_IP'"
+	fi
 	check "Block_PSPortal_All_Forward intentionally absent" \
 		"! ruleset | grep -q 'Block_PSPortal_All_Forward'"
 elif [ "$block_wan" != "1" ]; then
