@@ -61,10 +61,11 @@ jobs:
           FILE=$(curl -sL "$BASE/" | grep -oE "openwrt-sdk-${SDK_VER}-x86-64_gcc-[^\"']+\.tar\.(xz|zst)" | head -n1)
           test -n "$FILE"
           curl -fsSL "$BASE/$FILE" -o "$FILE"
-          mkdir -p "$SDK_DIR"
-          tar -xf "$FILE" --strip-components=1 -C "$SDK_DIR"
+          SDK_HOME="$SDK_DIR/sdk-$SDK_VER"
+          mkdir -p "$SDK_HOME"
+          tar -xf "$FILE" --strip-components=1 -C "$SDK_HOME"
           rm -f "$FILE"
-          (cd "$SDK_DIR" && ./scripts/feeds update -a && ./scripts/feeds install -a)
+          (cd "$SDK_HOME" && ./scripts/feeds update -a && ./scripts/feeds install -a)
 
       - name: Prepare public assets (no private keys or launcher APKs)
         run: |
