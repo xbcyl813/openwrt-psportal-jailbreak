@@ -48,7 +48,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: sdk
-          key: openwrt-psportal-sdk-${{ matrix.sdk_ver }}-v1
+          key: openwrt-psportal-sdk-${{ matrix.sdk_ver }}-v2
 
       - name: Download and setup OpenWrt SDK
         if: steps.cache-sdk.outputs.cache-hit != 'true'
