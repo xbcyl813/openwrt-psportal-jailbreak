@@ -9,39 +9,115 @@ config global 'global'
 	option block_wan '1'
 	# net_mode:
 	#   block_wan    (default) MAC-level full WAN block; strongest OTA protection.
-	#   dns_redirect 90DNS-style selective blocking: PlayStation domains are
-	#                 redirected locally (trigger hosts -> spoof_ip, all other
-	#                 Sony/PlayStation hosts -> 127.0.0.1), other domains can
-	#                 reach the WAN so third-party streaming tools can connect.
-	#                 IPv6, external DNS / DoT (53/853) and IP-literal public
-	#                 DoH endpoints (443) stay blocked by MAC.
-	# Optional extra IPv4 destinations / CIDRs blocked on all ports for the
-	# Portal MAC in dns_redirect mode (e.g. hardcoded Sony/PlayStation CDN IPs).
-	# Built-in DoH resolver IPs are enforced by psportal-setup automatically.
-	# list block_ip '23.62.176.13'
+	#   dns_redirect 90DNS-style selective blocking: trigger domains below are
+	#                 redirected to spoof_ip, blocked/doH domains -> 127.0.0.1,
+	#                 external DNS / DoT / IPv6 and DoH resolver IPs are dropped
+	#                 by MAC; all other domains reach the WAN so third-party
+	#                 streaming tools can connect.
 	option net_mode 'block_wan'
-	# Extra domain suffixes blocked in dns_redirect mode (-> 127.0.0.1).
-	# Built-in suffixes already cover playstation.net / playstation.com /
-	# sony.com / sonyentertainmentnetwork.com and PlayStation CDN aliases.
-	# The default list below blocks common public DoH endpoints so Portal
-	# cannot bypass the DNS blacklist over HTTPS 443; add more as needed.
-	list block_domain 'dns.google'
-	list block_domain 'cloudflare-dns.com'
-	list block_domain 'quad9.net'
-	list block_domain 'adguard-dns.com'
-	list block_domain 'dns.adguard.com'
-	list block_domain 'nextdns.io'
-	list block_domain 'doh.opendns.com'
-	list block_domain 'doh.cleanbrowsing.org'
-	list block_domain 'dns.sb'
-	list block_domain 'doh.libredns.gr'
-	list block_domain 'doh.crypto.sx'
-	list block_domain 'doh.tiar.app'
-	list block_domain 'doh.pub'
-	list block_domain 'dns.alidns.com'
-	list block_domain 'dns.rubyfish.cn'
-	list block_domain 'doh.360.cn'
 	option fw_mode 'nftables_d'
+
+	# === DNS / firewall rule sets (managed in the "Detailed Blocking Rules" tab) ===
+	# Marker for one-time migration of older configs (do not remove).
+	option rule_defaults_loaded '1'
+
+	# Domains redirected to spoof_ip (exploit trigger chain + update check).
+	# Keep these four entries; removing them may prevent jailbreaking.
+	list trigger_domain 'dwc.dl.playstation.net'
+	list trigger_domain 'www.playstation.com'
+	list trigger_domain 'telemetry-web.api.playstation.com'
+	list trigger_domain 'ca.account.sony.com'
+
+	# PlayStation / Sony / CDN domains resolved to 127.0.0.1 (suffix match).
+	list blocked_domain 'auth.api.sonyentertainmentnetwork.com'
+	list blocked_domain 'gs2.ww.prod.dl.playstation.net.edgesuite.net'
+	list blocked_domain 'playstation.net'
+	list blocked_domain 'playstation.com'
+	list blocked_domain 'sony.com'
+	list blocked_domain 'sonyentertainmentnetwork.com'
+	list blocked_domain 'playstation.net.edgesuite.net'
+	list blocked_domain 'playstation.com.edgesuite.net'
+	list blocked_domain 'playstation.net.akamaized.net'
+
+	# Public DoH domain suffixes resolved to 127.0.0.1 (suffix match).
+	list doh_domain 'dns.google'
+	list doh_domain 'cloudflare-dns.com'
+	list doh_domain 'quad9.net'
+	list doh_domain 'adguard-dns.com'
+	list doh_domain 'dns.adguard.com'
+	list doh_domain 'nextdns.io'
+	list doh_domain 'doh.opendns.com'
+	list doh_domain 'doh.cleanbrowsing.org'
+	list doh_domain 'dns.sb'
+	list doh_domain 'doh.libredns.gr'
+	list doh_domain 'doh.crypto.sx'
+	list doh_domain 'doh.tiar.app'
+	list doh_domain 'doh.pub'
+	list doh_domain 'dns.alidns.com'
+	list doh_domain 'dns.rubyfish.cn'
+	list doh_domain 'doh.360.cn'
+
+	# Public DoH resolver IPv4 / CIDR endpoints dropped on TCP/UDP 443 for the
+	# Portal MAC (blocks IP-literal DoH such as https://1.1.1.1/dns-query).
+	list doh_ip '1.1.1.1'
+	list doh_ip '1.0.0.1'
+	list doh_ip '1.1.1.2'
+	list doh_ip '1.0.0.2'
+	list doh_ip '1.1.1.3'
+	list doh_ip '1.0.0.3'
+	list doh_ip '104.16.248.249'
+	list doh_ip '104.16.249.249'
+	list doh_ip '8.8.8.8'
+	list doh_ip '8.8.4.4'
+	list doh_ip '9.9.9.9'
+	list doh_ip '9.9.9.10'
+	list doh_ip '9.9.9.11'
+	list doh_ip '149.112.112.9'
+	list doh_ip '149.112.112.10'
+	list doh_ip '149.112.112.11'
+	list doh_ip '149.112.112.112'
+	list doh_ip '94.140.14.14'
+	list doh_ip '94.140.15.15'
+	list doh_ip '94.140.14.15'
+	list doh_ip '94.140.15.16'
+	list doh_ip '208.67.222.222'
+	list doh_ip '208.67.220.220'
+	list doh_ip '208.67.222.220'
+	list doh_ip '208.67.220.222'
+	list doh_ip '146.112.41.2'
+	list doh_ip '185.228.168.9'
+	list doh_ip '185.228.169.9'
+	list doh_ip '185.228.168.10'
+	list doh_ip '185.228.168.11'
+	list doh_ip '185.228.168.168'
+	list doh_ip '45.90.28.0/22'
+	list doh_ip '37.252.249.233'
+	list doh_ip '45.11.104.186'
+	list doh_ip '185.222.222.222'
+	list doh_ip '45.11.45.11'
+	list doh_ip '116.202.176.26'
+	list doh_ip '194.242.2.2'
+	list doh_ip '223.5.5.5'
+	list doh_ip '223.6.6.6'
+	list doh_ip '1.12.12.12'
+	list doh_ip '120.53.53.53'
+	list doh_ip '119.29.29.29'
+	list doh_ip '182.254.116.116'
+	list doh_ip '175.24.154.66'
+	list doh_ip '101.91.111.153'
+	list doh_ip '106.63.24.74'
+	list doh_ip '36.99.170.86'
+
+	# Optional extra IPv4 / CIDR destinations dropped on ALL ports for the
+	# Portal MAC (e.g. hardcoded Sony / PlayStation CDN IPs). Avoid broad CDN
+	# ranges: some Sony hosts share IPs with Steam / other services.
+	# list block_ip '23.62.176.13'
+
+	# External DNS (53), DoT (853) and IPv6 bypass protection in dns_redirect mode.
+	option block_ext_dns '1'
+	option block_dot '1'
+	option block_ipv6 '1'
+
 	# auto_chain=1 picks the exploit chain from the Portal update-check product ID:
 	#   5.x -> www/ (qLiteOut 5.1.0 chain); 6.x/7.x -> www-fw73/ (verified on 6.0.0/7.3.0).
 	# Set auto_chain=0 to force a single chain via www.

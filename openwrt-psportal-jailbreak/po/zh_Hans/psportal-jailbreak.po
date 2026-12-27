@@ -363,14 +363,65 @@ msgstr "DNS 重定向风险提示"
 msgid "In DNS redirection mode PlayStation / Sony domains are redirected locally (trigger hosts to the dedicated channel IP, all other Sony hosts to 127.0.0.1); IPv6, external DNS / DoT (53/853) and IP-literal public DoH endpoints (443) remain blocked by MAC. Non-PlayStation domains can reach the WAN so third-party streaming tools work, but a missed Sony update/CDN domain could allow an official firmware upgrade. Use Block WAN if you need maximum protection."
 msgstr "DNS 重定向模式下，PlayStation / Sony 域名在本地重定向（越狱触发域名指向专用通道 IP，其余 Sony 域名指向 127.0.0.1）；IPv6、外部 DNS / DoT（53/853）以及直连 IP 的公共 DoH 端点（443）仍按 MAC 阻断。非 PlayStation 域名可访问互联网，第三方串流工具因此可以联网；但若有遗漏的 Sony 更新/CDN 域名，仍可能触发官方固件升级。需要最高保护时请选择「阻断 WAN」。"
 
-msgid "Extra 90DNS Blocked Domains"
-msgstr "附加 90DNS 阻断域名"
+msgid "General Settings"
+msgstr "常规设置"
 
-msgid "Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes."
-msgstr "仅在「DNS 重定向」模式下生效：在内置 PlayStation / Sony / CDN 后缀之外，额外重定向到 127.0.0.1 的域名后缀。"
+msgid "Detailed Blocking Rules"
+msgstr "详细阻断规则"
 
-msgid "Extra 90DNS Blocked IPs / CIDRs"
-msgstr "附加 90DNS 阻断 IP / 网段"
+msgid "Active Rule Scope"
+msgstr "当前生效规则范围"
 
-msgid "Only effective in DNS redirection mode: additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports (e.g. hardcoded Sony / PlayStation CDN IPs). Public DoH resolver IPs are blocked on port 443 automatically."
-msgstr "仅在「DNS 重定向」模式下生效：对 PS Portal 的 MAC 在所有端口丢弃到指定 IPv4 地址或 CIDR 网段的流量（例如硬编码的 Sony / PlayStation CDN IP）。公共 DoH 解析器 IP 的 443 端口已自动阻断。"
+msgid "Current mode: DNS redirection (90DNS). All rules below apply to the PS Portal only (dedicated DNS channel + MAC firewall rules): trigger domains resolve to spoof_ip, blocked / DoH domains to 127.0.0.1, and DoH IPs plus bypass protocols are dropped by MAC."
+msgstr "当前模式：DNS 重定向（90DNS）。以下全部规则仅作用于 PS Portal（专用 DNS 通道 + 按 MAC 的防火墙规则）：触发域名解析到 spoof_ip，阻断 / DoH 域名解析到 127.0.0.1，DoH IP 与防绕过协议按 MAC 丢弃。"
+
+msgid "Current mode: Block WAN. MAC-level firewall rules drop all WAN traffic for the PS Portal. The detailed rules below only take effect in DNS redirection mode."
+msgstr "当前模式：阻断 WAN。防火墙按 MAC 丢弃 PS Portal 的全部 WAN 流量。以下详细规则仅在 DNS 重定向模式下生效。"
+
+msgid "Trigger Domains -> spoof_ip"
+msgstr "触发域名（重定向到专用通道 IP）"
+
+msgid "Domains resolved to the dedicated DNS channel IP (spoof_ip) so the Portal reaches the exploit / update-check page. Defaults: dwc.dl.playstation.net, www.playstation.com, telemetry-web.api.playstation.com, ca.account.sony.com. Built-in connectivity probes are always included; an empty list falls back to the four defaults."
+msgstr "解析到专用 DNS 通道 IP（spoof_ip）的域名，使 Portal 能访问越狱 / 更新检查页面。默认包含 dwc.dl.playstation.net、www.playstation.com、telemetry-web.api.playstation.com、ca.account.sony.com。内置连通性探针域始终生效；留空将回退为上述 4 条默认域名。"
+
+msgid "Blocked PlayStation / Sony Domains -> 127.0.0.1"
+msgstr "PlayStation / Sony 阻断域名（→ 127.0.0.1）"
+
+msgid "PlayStation / Sony / CDN domain suffixes resolved to 127.0.0.1 in DNS redirection mode. Defaults include auth.api.sonyentertainmentnetwork.com, gs2.ww.prod.dl.playstation.net.edgesuite.net and the built-in Sony / PlayStation suffixes; an empty list falls back to the built-in suffixes."
+msgstr "DNS 重定向模式下解析到 127.0.0.1 的 PlayStation / Sony / CDN 域名后缀。默认包含 auth.api.sonyentertainmentnetwork.com、gs2.ww.prod.dl.playstation.net.edgesuite.net 及内置 Sony / PlayStation 后缀；留空将回退为内置后缀。"
+
+msgid "Block External DNS (port 53)"
+msgstr "阻断外部 DNS（53 端口）"
+
+msgid "Drop UDP/TCP port 53 traffic to any DNS server other than the dedicated channel IP for the PS Portal MAC (dns_redirect mode only)."
+msgstr "按 PS Portal 的 MAC 丢弃到专用通道 IP 以外所有 DNS 服务器的 UDP/TCP 53 端口流量（仅 DNS 重定向模式生效）。"
+
+msgid "Block DNS-over-TLS (port 853)"
+msgstr "阻断 DNS-over-TLS（853 端口）"
+
+msgid "Drop TCP port 853 traffic for the PS Portal MAC to prevent DoT bypass (dns_redirect mode only)."
+msgstr "按 PS Portal 的 MAC 丢弃 TCP 853 端口流量，防止 DoT 绕过（仅 DNS 重定向模式生效）。"
+
+msgid "Block IPv6"
+msgstr "阻断 IPv6"
+
+msgid "Drop IPv6 ICMPv6 / forwarding for the PS Portal MAC to prevent IPv6 DNS bypass (dns_redirect mode only)."
+msgstr "按 PS Portal 的 MAC 丢弃 IPv6 ICMPv6 / 转发流量，防止 IPv6 DNS 绕过（仅 DNS 重定向模式生效）。"
+
+msgid "DoH Domain Blacklist -> 127.0.0.1"
+msgstr "DoH 域名黑名单（→ 127.0.0.1）"
+
+msgid "Public DoH domain suffixes resolved to 127.0.0.1 in DNS redirection mode. The default list covers Google, Cloudflare, Quad9, AdGuard, NextDNS, OpenDNS, AliDNS, Tencent DoH and others; add more as needed."
+msgstr "DNS 重定向模式下解析到 127.0.0.1 的公共 DoH 域名后缀。默认包含 Google、Cloudflare、Quad9、AdGuard、NextDNS、OpenDNS、阿里 DNS、腾讯 DoH 等；可按需追加。"
+
+msgid "DoH Direct-IP Blacklist (port 443)"
+msgstr "DoH 直连 IP 黑名单（443 端口）"
+
+msgid "Public DoH resolver IPv4 addresses / CIDRs dropped on TCP/UDP port 443 for the PS Portal MAC, blocking IP-literal DoH such as https://1.1.1.1/dns-query. Preloaded with all known public DoH resolver IPs; add more as needed."
+msgstr "按 PS Portal 的 MAC 在 TCP/UDP 443 端口丢弃公共 DoH 解析器的 IPv4 地址 / CIDR，阻止 https://1.1.1.1/dns-query 这类直连 IP 的 DoH。初始已预置全部已知公共 DoH IP，可按需追加。"
+
+msgid "Extra Blocked IPs / CIDRs (all ports)"
+msgstr "附加阻断 IP / 网段（全端口）"
+
+msgid "Additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports, e.g. hardcoded Sony / PlayStation CDN IPs. Avoid broad CDN ranges: some Sony hosts share IPs with Steam and other services."
+msgstr "按 PS Portal 的 MAC 在所有端口丢弃的附加 IPv4 地址或 CIDR 网段，例如硬编码的 Sony / PlayStation CDN IP。避免封禁大段 CDN：部分 Sony 主机与 Steam 等服务共用 IP。"

@@ -61,6 +61,9 @@ start_service() {
 
 	mkdir -p "$state_dir"
 
+	append_trigger_domain_param() {
+		[ -n "$1" ] && procd_append_param command --trigger-domain "$1"
+	}
 	append_block_domain_param() {
 		[ -n "$1" ] && procd_append_param command --block-domain "$1"
 	}
@@ -73,7 +76,9 @@ start_service() {
 		--state-dir "$state_dir"
 	if [ "$net_mode" = "dns_redirect" ]; then
 		procd_append_param command --dns-mode redirect
-		config_list_foreach global block_domain append_block_domain_param
+		config_list_foreach global trigger_domain append_trigger_domain_param
+		config_list_foreach global blocked_domain append_block_domain_param
+		config_list_foreach global doh_domain append_block_domain_param
 	else
 		procd_append_param command --all
 	fi

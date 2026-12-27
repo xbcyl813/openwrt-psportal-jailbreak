@@ -148,6 +148,14 @@ return view.extend({
 		);
 	},
 
+	updateNetworkTabHint: function(rootEl, isRedirect) {
+		var hint = rootEl && rootEl.querySelector('#psportal-network-tab-hint');
+		if (!hint) return;
+		hint.textContent = isRedirect
+			? _('Current mode: DNS redirection (90DNS). All rules below apply to the PS Portal only (dedicated DNS channel + MAC firewall rules): trigger domains resolve to spoof_ip, blocked / DoH domains to 127.0.0.1, and DoH IPs plus bypass protocols are dropped by MAC.')
+			: _('Current mode: Block WAN. MAC-level firewall rules drop all WAN traffic for the PS Portal. The detailed rules below only take effect in DNS redirection mode.');
+	},
+
 	syncUiState: function(rootEl, opts, isFw4) {
 		if (!rootEl) return;
 		var enabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : '0';
@@ -155,8 +163,14 @@ return view.extend({
 		var isRedirect = (netMode === 'dns_redirect');
 		this.setRowInteractive(this.getOptionRow(rootEl, 'fw_mode'), isFw4);
 		this.setRowInteractive(this.getOptionRow(rootEl, 'block_wan'), !isRedirect);
-		this.setRowInteractive(this.getOptionRow(rootEl, 'block_domain'), isRedirect);
-		this.setRowInteractive(this.getOptionRow(rootEl, 'block_ip'), isRedirect);
+		var detailNames = [
+			'trigger_domain', 'blocked_domain', 'block_ext_dns', 'block_dot',
+			'block_ipv6', 'doh_domain', 'doh_ip', 'block_ip'
+		];
+		for (var i = 0; i < detailNames.length; i++) {
+			this.setRowInteractive(this.getOptionRow(rootEl, detailNames[i]), isRedirect);
+		}
+		this.updateNetworkTabHint(rootEl, isRedirect);
 		var modeWarn = rootEl.querySelector('#psportal-netmode-warning');
 		if (modeWarn) modeWarn.style.display = isRedirect ? 'block' : 'none';
 		var warn = rootEl.querySelector('#psportal-autoinstall-warning');
@@ -440,8 +454,11 @@ return view.extend({
 
 		s = m.section(form.NamedSection, 'global', 'global', _('Settings'));
 		s.anonymous = true;
+		s.tab('general', _('General Settings'));
+		s.tab('network', _('Detailed Blocking Rules'));
+		s.selected_tab = 'general';
 
-		o = s.option(form.DummyValue, '_status', _('Environment Status'));
+		o = s.taboption('general', form.DummyValue, '_status', _('Environment Status'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			var fwHtml = isFw4
@@ -457,13 +474,13 @@ return view.extend({
 				'</div>';
 		};
 
-		o = s.option(form.Flag, 'enabled', _('Enable Plugin'),
+		o = s.taboption('general', form.Flag, 'enabled', _('Enable Plugin'),
 			_('Apply the dedicated DNS channel and the selected network isolation mode after saving. Disabling restores the original router configuration.'));
 		o.rmempty = false;
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var enableOpt = o;
 
-		o = s.option(form.Value, 'portal_mac', _('PS Portal MAC Address'),
+		o = s.taboption('general', form.Value, 'portal_mac', _('PS Portal MAC Address'),
 			_('Required. Use the Wi-Fi MAC when connected through an external Wi-Fi AP, or the base Ethernet MAC when docked.'));
 		o.datatype = 'macaddr';
 		o.placeholder = 'AA:BB:CC:DD:EE:FF';
@@ -477,7 +494,7 @@ return view.extend({
 		};
 		var macOpt = o;
 
-		o = s.option(form.Value, 'lan_ip', _('Router Main LAN IP'),
+		o = s.taboption('general', form.Value, 'lan_ip', _('Router Main LAN IP'),
 			_('Used to narrow main dnsmasq and LuCI by listen IP. Auto-detected from the LAN interface.'));
 		o.datatype = 'ip4addr';
 		if (netDefaults.lanIp) {
@@ -487,7 +504,7 @@ return view.extend({
 		o.rmempty = false;
 		var lanOpt = o;
 
-		o = s.option(form.Value, 'spoof_ip', _('Dedicated DNS Channel IP'),
+		o = s.taboption('general', form.Value, 'spoof_ip', _('Dedicated DNS Channel IP'),
 			_('Same-subnet alias IP on br-lan serving DNS (53), SNTP (123), HTTP (80) and HTTPS (443) only to the PS Portal.'));
 		o.datatype = 'ip4addr';
 		if (netDefaults.spoofIp) {
@@ -511,7 +528,7 @@ return view.extend({
 		};
 		var spoofOpt = o;
 
-		o = s.option(form.Value, 'portal_ip', _('PS Portal Static IP (Optional)'),
+		o = s.taboption('general', form.Value, 'portal_ip', _('PS Portal Static IP (Optional)'),
 			_('Leave blank for dynamic DHCP assignment. If set, must be in the same subnet and not equal to the LAN or dedicated DNS IP.'));
 		o.datatype = 'ip4addr';
 		o.placeholder = netDefaults.prefix ? _('Auto-assign (e.g. %s.x)').format(netDefaults.prefix) : _('Auto-assign');
@@ -531,7 +548,7 @@ return view.extend({
 		};
 		var portalOpt = o;
 
-		o = s.option(form.ListValue, 'net_mode', _('Network Isolation Mode'),
+		o = s.taboption('general', form.ListValue, 'net_mode', _('Network Isolation Mode'),
 			_('Choose how to keep the Portal from receiving official firmware updates while allowing third-party streaming tools to reach the internet.'));
 		o.value('block_wan', _('Block WAN (most secure)'));
 		o.value('dns_redirect', _('DNS redirection (90DNS rules)'));
@@ -544,7 +561,7 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var netModeOpt = o;
 
-		o = s.option(form.DummyValue, '_netmode_warning', _('DNS Redirection Risk'));
+		o = s.taboption('general', form.DummyValue, '_netmode_warning', _('DNS Redirection Risk'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			return '<div id="psportal-netmode-warning" style="display:none; padding:8px 12px; background:#fff8e6; border-left:4px solid #d97706; border-radius:4px; line-height:1.6;">' +
@@ -552,25 +569,15 @@ return view.extend({
 				'</div>';
 		};
 
-		o = s.option(form.Flag, 'block_wan', _('Block PS Portal from WAN via Firewall'),
+		o = s.taboption('general', form.Flag, 'block_wan', _('Block PS Portal from WAN via Firewall'),
 			_('Only effective in Block WAN mode: MAC-based fw3/fw4 rules block all WAN forwarding and IPv6 ICMPv6 for the PS Portal, preventing DoH / DoT / QUIC bypass. LAN-side communication is preserved.'));
 		o.default = '1';
 		o.rmempty = false;
 		var blockWanOpt = o;
 
-		o = s.option(form.DynamicList, 'block_domain', _('Extra 90DNS Blocked Domains'),
-			_('Only effective in DNS redirection mode: additional domain suffixes redirected to 127.0.0.1 alongside the built-in PlayStation / Sony / CDN suffixes.'));
-		o.placeholder = 'example-cdn.net';
-		var blockDomainOpt = o;
-
-		o = s.option(form.DynamicList, 'block_ip', _('Extra 90DNS Blocked IPs / CIDRs'),
-			_('Only effective in DNS redirection mode: additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports (e.g. hardcoded Sony / PlayStation CDN IPs). Public DoH resolver IPs are blocked on port 443 automatically.'));
-		o.placeholder = '23.62.176.13 or 23.62.176.0/24';
-		var blockIpOpt = o;
-
 		var fwModeOpt = null;
 		if (isFw4) {
-			o = s.option(form.ListValue, 'fw_mode', _('fw4 Firewall Rule Mode'),
+			o = s.taboption('general', form.ListValue, 'fw_mode', _('fw4 Firewall Rule Mode'),
 				_('Where to write the MAC-based WAN block rules under fw4. fw3 always uses /etc/firewall.user.'));
 			o.value('nftables_d', _('/etc/nftables.d/ native directory (Official OpenWrt)'));
 			o.value('firewall_user', _('/etc/firewall.user custom script'));
@@ -579,7 +586,69 @@ return view.extend({
 			fwModeOpt = o;
 		}
 
-		o = s.option(form.Flag, 'auto_install_launcher', _('Auto-install Vulcan Launcher'),
+		/* Complete DNS / firewall rule management on the dedicated tab. */
+		o = s.taboption('network', form.DummyValue, '_network_tab_hint', _('Active Rule Scope'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div id="psportal-network-tab-hint" style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;"></div>';
+		};
+
+		o = s.taboption('network', form.DynamicList, 'trigger_domain', _('Trigger Domains -> spoof_ip'),
+			_('Domains resolved to the dedicated DNS channel IP (spoof_ip) so the Portal reaches the exploit / update-check page. Defaults: dwc.dl.playstation.net, www.playstation.com, telemetry-web.api.playstation.com, ca.account.sony.com. Built-in connectivity probes are always included; an empty list falls back to the four defaults.'));
+		o.placeholder = 'dwc.dl.playstation.net';
+		var triggerDomainOpt = o;
+
+		o = s.taboption('network', form.DynamicList, 'blocked_domain', _('Blocked PlayStation / Sony Domains -> 127.0.0.1'),
+			_('PlayStation / Sony / CDN domain suffixes resolved to 127.0.0.1 in DNS redirection mode. Defaults include auth.api.sonyentertainmentnetwork.com, gs2.ww.prod.dl.playstation.net.edgesuite.net and the built-in Sony / PlayStation suffixes; an empty list falls back to the built-in suffixes.'));
+		o.placeholder = 'auth.api.sonyentertainmentnetwork.com';
+		var blockedDomainOpt = o;
+
+		o = s.taboption('network', form.Flag, 'block_ext_dns', _('Block External DNS (port 53)'),
+			_('Drop UDP/TCP port 53 traffic to any DNS server other than the dedicated channel IP for the PS Portal MAC (dns_redirect mode only).'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'block_ext_dns');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		var blockExtDnsOpt = o;
+
+		o = s.taboption('network', form.Flag, 'block_dot', _('Block DNS-over-TLS (port 853)'),
+			_('Drop TCP port 853 traffic for the PS Portal MAC to prevent DoT bypass (dns_redirect mode only).'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'block_dot');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		var blockDotOpt = o;
+
+		o = s.taboption('network', form.Flag, 'block_ipv6', _('Block IPv6'),
+			_('Drop IPv6 ICMPv6 / forwarding for the PS Portal MAC to prevent IPv6 DNS bypass (dns_redirect mode only).'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'block_ipv6');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		var blockIpv6Opt = o;
+
+		o = s.taboption('network', form.DynamicList, 'doh_domain', _('DoH Domain Blacklist -> 127.0.0.1'),
+			_('Public DoH domain suffixes resolved to 127.0.0.1 in DNS redirection mode. The default list covers Google, Cloudflare, Quad9, AdGuard, NextDNS, OpenDNS, AliDNS, Tencent DoH and others; add more as needed.'));
+		o.placeholder = 'doh.example.net';
+		var dohDomainOpt = o;
+
+		o = s.taboption('network', form.DynamicList, 'doh_ip', _('DoH Direct-IP Blacklist (port 443)'),
+			_('Public DoH resolver IPv4 addresses / CIDRs dropped on TCP/UDP port 443 for the PS Portal MAC, blocking IP-literal DoH such as https://1.1.1.1/dns-query. Preloaded with all known public DoH resolver IPs; add more as needed.'));
+		o.placeholder = '1.1.1.1 or 1.1.1.0/24';
+		var dohIpOpt = o;
+
+		o = s.taboption('network', form.DynamicList, 'block_ip', _('Extra Blocked IPs / CIDRs (all ports)'),
+			_('Additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports, e.g. hardcoded Sony / PlayStation CDN IPs. Avoid broad CDN ranges: some Sony hosts share IPs with Steam and other services.'));
+		o.placeholder = '23.62.176.13 or 23.62.176.0/24';
+		var blockIpOpt = o;
+
+		o = s.taboption('general', form.Flag, 'auto_install_launcher', _('Auto-install Vulcan Launcher'),
 			_('Install Vulcan Launcher (dev.vulcanlauncher) over ADB and set it as the HOME launcher after temporary root. On FW 6.x/7.x the exploit chain itself also installs Vulcan; this switch controls the router-side ADB install and HOME role.'));
 		o.default = '1';
 		o.rmempty = false;
@@ -592,7 +661,7 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoLauncherOpt = o;
 
-		o = s.option(form.Flag, 'auto_install_console', _('Auto-install PS Portal Console'),
+		o = s.taboption('general', form.Flag, 'auto_install_console', _('Auto-install PS Portal Console'),
 			_('Install PS Portal Console (cn.axi.psportal) and initialize permissions and the volume+/- hotkey after temporary root. Requires psportal-console.apk on the router; already installed apps are not re-initialized.'));
 		o.default = '1';
 		o.rmempty = false;
@@ -603,7 +672,7 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoConsoleOpt = o;
 
-		o = s.option(form.Flag, 'gate_on_ready', _('Skip exploit page when already jailbroken'),
+		o = s.taboption('general', form.Flag, 'gate_on_ready', _('Skip exploit page when already jailbroken'),
 			_('When the Portal is already jailbroken in the current boot cycle (ADB 5555 authorised with Vulcan/Console and HOME role ready), serve a local ready page instead of the exploit page and skip post-root setup. After a Portal reboot ADB resets, so the exploit page returns automatically for re-jailbreaking.'));
 		o.default = '1';
 		o.rmempty = false;
@@ -614,7 +683,7 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var gateOnReadyOpt = o;
 
-		o = s.option(form.DummyValue, '_autoinstall_warning', _('Auto-install Policy'));
+		o = s.taboption('general', form.DummyValue, '_autoinstall_warning', _('Auto-install Policy'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			return '<div id="psportal-autoinstall-warning" style="display:none; padding:8px 12px; background:#fff5f5; border-left:4px solid #d9534f; border-radius:4px; color:#a94442; font-weight:bold; line-height:1.6;">' +
@@ -622,7 +691,7 @@ return view.extend({
 				'</div>';
 		};
 
-		o = s.option(form.DummyValue, '_usage_note', _('How to Trigger'));
+		o = s.taboption('general', form.DummyValue, '_usage_note', _('How to Trigger'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			return '<div style="padding:8px 12px; background:#f6fbf7; border-left:4px solid #2e7d32; border-radius:4px; line-height:1.6;">' +
@@ -641,7 +710,7 @@ return view.extend({
 			'server.pem': _('TLS certificate chain (server.pem)')
 		};
 
-		o = s.option(form.DummyValue, '_assets_status', _('Runtime Assets'));
+		o = s.taboption('general', form.DummyValue, '_assets_status', _('Runtime Assets'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			var rows = '';
@@ -661,7 +730,7 @@ return view.extend({
 				rows + '</div>';
 		};
 
-		o = s.option(form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
+		o = s.taboption('general', form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
 			_('Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -685,7 +754,7 @@ return view.extend({
 			'</div>';
 		};
 
-		o = s.option(form.DummyValue, '_apk_deliver', _('Deliver APK to Portal'),
+		o = s.taboption('general', form.DummyValue, '_apk_deliver', _('Deliver APK to Portal'),
 			_('Install an APK directly from your computer onto the jailbroken Portal over ADB. The APK is only buffered in router RAM (/tmp) and deleted immediately after installation; it is never written to flash or kept on the router.'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -703,7 +772,7 @@ return view.extend({
 			'</div>';
 		};
 
-		o = s.option(form.Button, '_check_btn', _('Service Self-Test'),
+		o = s.taboption('general', form.Button, '_check_btn', _('Service Self-Test'),
 			_('Available only after the plugin is enabled and all changes have been applied.'));
 		o.inputtitle = _('Run Self-Test');
 		o.inputstyle = 'action';
@@ -719,7 +788,13 @@ return view.extend({
 			portalOpt: portalOpt,
 			blockWanOpt: blockWanOpt,
 			netModeOpt: netModeOpt,
-			blockDomainOpt: blockDomainOpt,
+			triggerDomainOpt: triggerDomainOpt,
+			blockedDomainOpt: blockedDomainOpt,
+			blockExtDnsOpt: blockExtDnsOpt,
+			blockDotOpt: blockDotOpt,
+			blockIpv6Opt: blockIpv6Opt,
+			dohDomainOpt: dohDomainOpt,
+			dohIpOpt: dohIpOpt,
 			blockIpOpt: blockIpOpt,
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,

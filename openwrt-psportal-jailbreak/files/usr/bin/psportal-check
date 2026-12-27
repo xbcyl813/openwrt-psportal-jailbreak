@@ -13,6 +13,12 @@ net_mode=$(uci -q get "${CONF}.global.net_mode" 2>/dev/null || :)
 [ -n "$net_mode" ] || net_mode="block_wan"
 sw2=$(uci -q get switch2-block.global.enabled 2>/dev/null || :)
 sw2_ip=$(uci -q get switch2-block.global.spoof_ip 2>/dev/null || :)
+block_ext_dns=$(uci -q get "${CONF}.global.block_ext_dns" 2>/dev/null || :)
+[ -n "$block_ext_dns" ] || block_ext_dns="1"
+block_dot=$(uci -q get "${CONF}.global.block_dot" 2>/dev/null || :)
+[ -n "$block_dot" ] || block_dot="1"
+block_ipv6=$(uci -q get "${CONF}.global.block_ipv6" 2>/dev/null || :)
+[ -n "$block_ipv6" ] || block_ipv6="1"
 
 echo "=== PS PORTAL JAILBREAK STATUS ==="
 echo "enabled      : ${enabled:-0}"
@@ -135,16 +141,24 @@ if [ "$net_mode" = "dns_redirect" ]; then
 	else
 		prefix="fw3"
 	fi
-	check "$prefix Block_PSPortal_IPv6_Input active" \
-		"ruleset | grep -q 'Block_PSPortal_IPv6_Input'"
-	check "$prefix Block_PSPortal_IPv6_Forward active" \
-		"ruleset | grep -q 'Block_PSPortal_IPv6_Forward'"
-	check "$prefix Block_PSPortal_Ext_DNS active" \
-		"ruleset | grep -q 'Block_PSPortal_Ext_DNS'"
-	check "$prefix Block_PSPortal_DoT active" \
-		"ruleset | grep -q 'Block_PSPortal_DoT'"
-	check "$prefix Block_PSPortal_DoH_IP active" \
-		"ruleset | grep -q 'Block_PSPortal_DoH_IP'"
+	if [ "$block_ipv6" = "1" ]; then
+		check "$prefix Block_PSPortal_IPv6_Input active" \
+			"ruleset | grep -q 'Block_PSPortal_IPv6_Input'"
+		check "$prefix Block_PSPortal_IPv6_Forward active" \
+			"ruleset | grep -q 'Block_PSPortal_IPv6_Forward'"
+	fi
+	if [ "$block_ext_dns" = "1" ]; then
+		check "$prefix Block_PSPortal_Ext_DNS active" \
+			"ruleset | grep -q 'Block_PSPortal_Ext_DNS'"
+	fi
+	if [ "$block_dot" = "1" ]; then
+		check "$prefix Block_PSPortal_DoT active" \
+			"ruleset | grep -q 'Block_PSPortal_DoT'"
+	fi
+	if [ -n "$(uci -q get "${CONF}.global.doh_ip" 2>/dev/null || :)" ]; then
+		check "$prefix Block_PSPortal_DoH_IP active" \
+			"ruleset | grep -q 'Block_PSPortal_DoH_IP'"
+	fi
 	if [ -n "$(uci -q get "${CONF}.global.block_ip" 2>/dev/null || :)" ]; then
 		check "$prefix Block_PSPortal_Block_IP active" \
 			"ruleset | grep -q 'Block_PSPortal_Block_IP'"

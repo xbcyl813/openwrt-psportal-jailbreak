@@ -64,11 +64,23 @@ SAN_HOSTS = {
     "connect.rom.miui.com",
     "connectivitycheck.platform.hicloud.com",
 }
+# Four PlayStation / Sony trigger hosts redirected to --gw (spoof_ip).
+# Configurable via --trigger-domain (UCI list trigger_domain); this set is the
+# fallback when no trigger domains are configured.
+DEFAULT_TRIGGER_HOSTS = frozenset({
+    "dwc.dl.playstation.net",
+    "www.playstation.com",
+    "telemetry-web.api.playstation.com",
+    "ca.account.sony.com",
+})
+# Built-in captive-portal / connectivity probes (TLS leaf SANs) that must
+# always resolve to --gw so the Portal believes it is online; not user-editable.
 INTERCEPT_HOSTS = SAN_HOSTS | PROBE_HOSTS
-# 90DNS-style block suffixes used by --dns-mode redirect: every PlayStation /
-# Sony endpoint other than the trigger hosts above is sent to 127.0.0.1 so the
-# Portal cannot fetch an official firmware manifest/PUP, while unrelated domains
-# pass through to the WAN (for third-party streaming tools).
+# Fallback 90DNS-style block suffixes when --block-domain is not supplied:
+# every PlayStation / Sony endpoint other than the trigger hosts is sent to
+# 127.0.0.1 so the Portal cannot fetch an official firmware manifest/PUP, while
+# unrelated domains pass through to the WAN (for third-party streaming tools).
+# In the OpenWrt package, UCI lists blocked_domain + doh_domain are passed in.
 BLOCK_SUFFIXES = (
     "playstation.net",
     "playstation.com",
@@ -216,24 +228,27 @@ def os_resolve(pkt: bytes, name: str | None):
 
 
 def classify_dns_name(name: str | None, dns_mode: str,
-                      extra_blocks: tuple[str, ...] = ()) -> str:
+                      extra_blocks: tuple[str, ...] = (),
+                      trigger_hosts: tuple[str, ...] = ()) -> str:
     """Classify a DNS name into 'trigger', 'block' or 'pass'."""
     if name is None:
         return "pass"
     if dns_mode == "all":
         return "trigger"
-    hit_trigger = any(name == h or name.endswith("." + h) for h in INTERCEPT_HOSTS)
+    triggers = INTERCEPT_HOSTS | (set(trigger_hosts) if trigger_hosts else DEFAULT_TRIGGER_HOSTS)
+    hit_trigger = any(name == h or name.endswith("." + h) for h in triggers)
     if hit_trigger:
         return "trigger"
     if dns_mode == "redirect":
-        suffixes = BLOCK_SUFFIXES + tuple(extra_blocks)
+        suffixes = tuple(extra_blocks) if extra_blocks else BLOCK_SUFFIXES
         if any(name == s or name.endswith("." + s) for s in suffixes if s):
             return "block"
     return "pass"
 
 
 def run_dns(bind_ip: str, gw_ip: str, redirect_all: bool,
-            dns_mode: str = "all", extra_blocks: tuple[str, ...] = ()) -> None:
+            dns_mode: str = "all", extra_blocks: tuple[str, ...] = (),
+            trigger_hosts: tuple[str, ...] = ()) -> None:
     if redirect_all:
         dns_mode = "all"
     gw = socket.inet_aton(gw_ip)
@@ -242,14 +257,14 @@ def run_dns(bind_ip: str, gw_ip: str, redirect_all: bool,
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((bind_ip, 53))
     log(f"DNS  {bind_ip}:53 mode={dns_mode} -> {gw_ip} "
-        f"(90DNS block={BLOCK_IP}, extra={len(extra_blocks)})")
+        f"(90DNS block={BLOCK_IP}, triggers={len(trigger_hosts)}, blocks={len(extra_blocks)})")
     while True:
         try:
             pkt, peer = s.recvfrom(512)
         except OSError:
             continue
         name, _ = dns_qname_qtype(pkt)
-        action = classify_dns_name(name, dns_mode, extra_blocks)
+        action = classify_dns_name(name, dns_mode, extra_blocks, trigger_hosts)
         if action in ("trigger", "block"):
             target = gw if action == "trigger" else block_ip
             resp, _ = dns_reply(pkt, target)
@@ -726,9 +741,12 @@ def main() -> None:
                     help="DNS policy: all = every A -> --gw; selective = trigger hosts only, "
                          "others passed through; redirect = 90DNS (trigger hosts -> --gw, "
                          "other PlayStation/Sony hosts -> 127.0.0.1, others passed through)")
+    ap.add_argument("--trigger-domain", action="append", default=[],
+                    help="domain suffix redirected to --gw in redirect/selective mode "
+                         "(repeatable; falls back to built-in defaults when omitted)")
     ap.add_argument("--block-domain", action="append", default=[],
-                    help="extra domain suffix to block to 127.0.0.1 in redirect mode "
-                         "(repeatable)")
+                    help="domain suffix blocked to 127.0.0.1 in redirect mode "
+                         "(repeatable; falls back to built-in suffixes when omitted)")
     ap.add_argument("--www", default="/usr/share/pspp/www-fw73",
                     help="primary exploit assets (FW 6.x/7.x)")
     ap.add_argument("--www-legacy", default="/usr/share/pspp/www",
@@ -769,7 +787,8 @@ def main() -> None:
     cert_mtime = os.path.getmtime(args.cert) if os.path.isfile(args.cert) else 0.0
     threading.Thread(target=run_dns,
                      args=(args.dns_bind, args.gw, args.all, args.dns_mode,
-                           tuple(args.block_domain)), daemon=True).start()
+                           tuple(args.block_domain), tuple(args.trigger_domain)),
+                     daemon=True).start()
     threading.Thread(target=run_ntp, args=(args.bind, cert_mtime), daemon=True).start()
 
     handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin,
