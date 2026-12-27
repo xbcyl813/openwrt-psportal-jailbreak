@@ -91,34 +91,8 @@ jobs:
           cp scripts/install-psportal-release.sh dist/install.sh
           chmod 755 dist/psportal-deps dist/install.sh
           (cd dist && sha256sum *.ipk *.apk > SHA256SUMS)
-          cat > dist/INSTALL.txt <<EOF
-openwrt-psportal-jailbreak public release (OpenWrt ${SDK_VER} / ${FORMAT})
-===================================================================
-
-This ZIP contains ONLY public-source build artifacts. It deliberately excludes
-private keys (adbkey, leaf_key.pem), launcher APKs and prebuilt private assets.
-
-Install on the router (as root):
-  1. sh install.sh
-     Automatically checks all dependencies (python3, python3-openssl, uci,
-     dnsmasq, uhttpd, firewall4/firewall, adb, ...) via psportal-deps and
-     installs any missing ones BEFORE installing the packages in this ZIP.
-     Use 'sh install.sh --check' to inspect dependencies without installing.
-  2. Supply private assets (see below), then run /usr/bin/psportal-setup.
-
-Private assets are NOT included in this public release:
-  - files/usr/share/psportal/adbkey       (paired with bundled adbkey.pub)
-  - files/usr/share/psportal/leaf_key.pem (matches bundled server.pem)
-  - files/usr/share/psportal/vulcan-launcher.apk
-  - files/usr/share/psportal/psportal-console.apk (optional)
-Stage them with: /usr/bin/psportal-assets --dir DIR
-Then inject the matching ADB public key into both exploit payloads and run
-/usr/bin/psportal-check for a 29-item self-test.
-
-Network topology: Ethernet soft-router + external AP, no WiFi/SSID; only the
-PS Portal's DNS/NTP is isolated and its WAN access is blocked by MAC.
-Portal reboot drops the temporary root; re-run the update-details jailbreak.
-EOF
+          sed -e "s/@SDK_VER@/${SDK_VER}/g" -e "s/@FORMAT@/${FORMAT}/g" \
+            scripts/INSTALL.public.txt > dist/INSTALL.txt
           (cd dist && zip -q -9 "$GITHUB_WORKSPACE/$ZIP" *)
           python3 scripts/check-psportal-ci.py zip "$GITHUB_WORKSPACE/$ZIP" "${FORMAT}"
           unzip -l "$GITHUB_WORKSPACE/$ZIP"
