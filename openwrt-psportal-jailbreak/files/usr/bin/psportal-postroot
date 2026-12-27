@@ -77,8 +77,68 @@ port_open() {
 	python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" >/dev/null 2>&1
 }
 
+# `settings put global adb_wifi_enabled 1` restarts adbd on FW 6.0.0/7.3.x,
+# tearing down the live TCP/5555 link. Any adb command issued immediately
+# afterwards fails with "device offline"; wait until the device is back.
+wait_adb_dev() {
+	local ip="$1" i=0 devs
+	while [ "$i" -lt 20 ]; do
+		if port_open "$ip" 5555; then
+			adb connect "${ip}:5555" >/dev/null 2>&1 || :
+			devs=$(adb devices 2>/dev/null || :)
+			if printf '%s\n' "$devs" | grep -q "^${ip}:5555[[:space:]]*device"; then
+				return 0
+			fi
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+# Deploy a tiny device-side listener mapping DualSense Share (BTN_SELECT)
+# to Vulcan while PS Portal Console is foreground. Upstream Console ignores
+# BUTTON_SELECT and its double-back goes to Sony qmaster, not Vulcan.
+# adbd tears down children of a short-lived `adb shell`, so one background
+# adb session holds the channel open while `setsid -d` detaches the daemon
+# on the Portal into its own session. The holder lives as long as --watch.
+deploy_sharekey() {
+	local dev="$1" ip="$2" script="$SHARE/portal-sharekey.sh" holder old new gpid
+	[ -f "$script" ] || return 0
+	holder="$MARK_DIR/sharekey_holder.${ip}"
+	if [ -f "$holder" ]; then
+		kill "$(cat "$holder" 2>/dev/null)" 2>/dev/null || :
+		rm -f "$holder"
+	fi
+	# Avoid nested shell quoting on the device: read the PID locally and kill
+	# by explicit argument so a stale listener never blocks re-deployment.
+	old=$(timeout 15 adb -s "$dev" shell cat /data/local/tmp/portal-sharekey.pid 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/{print; exit}')
+	[ -n "$old" ] && timeout 15 adb -s "$dev" shell "kill -9 $old" >/dev/null 2>&1 || :
+	timeout 15 adb -s "$dev" shell ps -A 2>/dev/null | awk '/getevent/{print $2}' | while read -r gpid; do
+		[ -n "$gpid" ] && timeout 15 adb -s "$dev" shell "kill -9 $gpid" >/dev/null 2>&1 || :
+	done
+	timeout 15 adb -s "$dev" shell rm -f /data/local/tmp/portal-sharekey.pid /data/local/tmp/portal-sharekey.log >/dev/null 2>&1 || :
+	if ! timeout 30 adb -s "$dev" push "$script" /data/local/tmp/portal-sharekey.sh >/dev/null 2>&1; then
+		log "WARNING: sharekey script push failed on $ip"
+		return 1
+	fi
+	timeout 15 adb -s "$dev" shell chmod 755 /data/local/tmp/portal-sharekey.sh >/dev/null 2>&1 || :
+	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/portal-sharekey.sh </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
+	echo $! > "$holder"
+	sleep 2
+	new=$(timeout 15 adb -s "$dev" shell cat /data/local/tmp/portal-sharekey.pid 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/{print; exit}')
+	if [ -n "$new" ] && [ "$new" != "$old" ] && \
+	   timeout 20 adb -s "$dev" shell "kill -0 $new" >/dev/null 2>&1 && \
+	   timeout 20 adb -s "$dev" shell 'tail -n 3 /data/local/tmp/portal-sharekey.log 2>/dev/null' 2>/dev/null | grep -q 'watching /dev/input/'; then
+		log "Share-key -> Vulcan hotkey daemon active on $ip (pid=$new)"
+		return 0
+	fi
+	log "WARNING: Share-key daemon did not report ready on $ip"
+	return 1
+}
+
 install_console() {
-	local ip="$1" dev="${1}:5555" rc present cur acc
+	local ip="$1" dev="${1}:5555" rc present cur acc verify acc_ok tries
 	[ "$(uci_get "${CONF}.global.auto_install_console")" != "0" ] || return 0
 	[ -f "$console_apk" ] || {
 		log "console APK not present: $console_apk (skipping optional console)"
@@ -96,44 +156,79 @@ install_console() {
 			;;
 		*)
 			rc=0
-			timeout 180 adb -s "$dev" install -r "$console_apk" >/dev/null 2>&1 || rc=$?
+			out=$(timeout 180 adb -s "$dev" install -r "$console_apk" 2>&1) || rc=$?
 			if [ "$rc" -ne 0 ]; then
-				log "WARNING: console APK install failed (rc=$rc) on $ip"
+				log "WARNING: console APK install failed (rc=$rc) on $ip: $(echo "$out" | tail -n 3 | tr '\n' ' ')"
 				return 1
 			fi
 			log "console APK installed on $ip"
 			;;
 	esac
 
-	# First-time initialization from Axixi2233/psportal-console README; all
-	# settings persist under /data and survive Portal reboots.
-	for cmd in \
-		"pm grant $console_pkg android.permission.WRITE_SECURE_SETTINGS" \
-		"appops set $console_pkg GET_USAGE_STATS allow" \
-		"appops set $console_pkg WRITE_SETTINGS allow" \
-		"settings put global adb_allowed_connection_time 0" \
-		"settings put global adb_wifi_enabled 1"; do
-		timeout 20 adb -s "$dev" shell "$cmd" >/dev/null 2>&1 || \
-			log "WARNING: console init command failed: $cmd"
+	after=$(timeout 30 adb -s "$dev" shell pm path "$console_pkg" 2>/dev/null | tr -d '\r')
+	case "$after" in
+		package:*) log "console verified: $after" ;;
+		*)
+			log "WARNING: console package $console_pkg missing after install on $ip"
+			rm -f "$MARK_DIR/console.${ip}" 2>/dev/null || :
+			return 1
+			;;
+	esac
+
+	# Initialization from Axixi2233/psportal-console README. Split into two
+	# SHORT adb shell commands (~250-300 bytes each): adb's shell service name
+	# has a length cap and a single long multiline batch fails outright with
+	# "error: service name too long" (observed on FW 6.0.0), silently skipping
+	# every permission/accessibility setting while the APK install succeeded.
+	# Appending to the current allowlist preserves Sony KeyDispatchService,
+	# so no hardcoded Sony service name is needed. Both commands are safe to
+	# re-run on every new root cycle (see scan_once).
+	# `pm enable` is required: FW 6.0.0 can leave cn.axi.psportal disabled
+	# (enabled=0) after install, which makes the system drop PortalHotkeyService
+	# from enabled_accessibility_services within seconds even though settings
+	# reported success. Verified on-device: pm enable + accessibility keeps
+	# level=3 ready=true stable.
+	if ! timeout 30 adb -s "$dev" shell "pm enable $console_pkg; pm grant $console_pkg android.permission.WRITE_SECURE_SETTINGS; appops set $console_pkg GET_USAGE_STATS allow; appops set $console_pkg WRITE_SETTINGS allow; settings put global adb_allowed_connection_time 0; settings put global adb_wifi_enabled 1" >/dev/null 2>&1; then
+		log "WARNING: console permission batch failed on $ip"
+	fi
+	# The adb_wifi_enabled write above may have restarted adbd. Reconnect
+	# before issuing the accessibility batch, and retry if the link drops.
+	acc_ok=0
+	tries=0
+	verify=""
+	while [ "$tries" -lt 3 ]; do
+		if wait_adb_dev "$ip"; then
+			if timeout 30 adb -s "$dev" shell "c=\$(settings get secure enabled_accessibility_services); case \"\$c\" in *PortalHotkeyService*) ;; *) [ \"\$c\" = null ] && c=; settings put secure enabled_accessibility_services \"\$c:$console_acc\" ;; esac; settings put secure accessibility_enabled 1" >/dev/null 2>&1; then
+				verify=$(timeout 30 adb -s "$dev" shell 'settings get secure enabled_accessibility_services; settings get global adb_wifi_enabled' 2>/dev/null | tr -d '\r')
+				case "$verify" in
+					*PortalHotkeyService*) acc_ok=1; break ;;
+				esac
+			fi
+		fi
+		tries=$((tries + 1))
+		sleep 2
 	done
 
-	# Preserve Sony's native KeyDispatchService when enabling the hotkey service.
-	cur=$(timeout 20 adb -s "$dev" shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')
-	case "$cur" in
-		''|null|none) acc="$sony_acc:$console_acc" ;;
-		*"$console_acc"*) acc="$cur" ;;
-		*) acc="$cur:$sony_acc:$console_acc" ;;
-	esac
-	timeout 20 adb -s "$dev" shell settings put secure enabled_accessibility_services "$acc" \
-		>/dev/null 2>&1 || log "WARNING: could not enable console accessibility service"
-	timeout 20 adb -s "$dev" shell settings put secure accessibility_enabled 1 \
-		>/dev/null 2>&1 || log "WARNING: could not enable accessibility"
+	# Read back the two live settings the readiness gate depends on. On FW 6.0.0
+	# qmaster resets both on every Portal reboot, so a silent batch failure must
+	# not mark console as initialized.
+	if [ "$acc_ok" != "1" ]; then
+		log "WARNING: console accessibility not active on $ip (verify=$(echo "$verify" | tr '\n' '|'))"
+		rm -f "$MARK_DIR/console.${ip}" 2>/dev/null || :
+		return 1
+	fi
+	log "console accessibility active on $ip; adb_wifi_enabled=$(echo "$verify" | tail -n 1)"
 
-	# Authorize the console's own loopback ADB pubkey once; don't leave the
-	# console Activity in the foreground (Vulcan stays the HOME launcher).
-	timeout 40 adb -s "$dev" shell "logcat -c; am start -n $console_activity --ez trigger_tcp_pair true; sleep 1.5; PUB=\$(logcat -d -s PortalConsole:I | grep 'PORTAL_ADB_PUBKEY=' | tail -n 1 | sed 's/.*PORTAL_ADB_PUBKEY=//'); if [ -n \"\$PUB\" ]; then service call adb 1 i32 1 s16 \"\$PUB\"; fi; sleep 1; am force-stop $console_pkg" \
+	# Authorize the console's own loopback ADB pubkey once. NEVER force-stop
+	# the console here: killing its process right after enabling
+	# PortalHotkeyService makes Android unbind and remove the accessibility
+	# service. install_for_ip starts Vulcan afterwards to background the
+	# Activity while the accessibility service stays bound.
+	wait_adb_dev "$ip" || :
+	timeout 40 adb -s "$dev" shell "logcat -c; am start -n $console_activity --ez trigger_tcp_pair true; sleep 1.5; PUB=\$(logcat -d -s PortalConsole:I | grep 'PORTAL_ADB_PUBKEY=' | tail -n 1 | sed 's/.*PORTAL_ADB_PUBKEY=//'); if [ -n \"\$PUB\" ]; then service call adb 1 i32 1 s16 \"\$PUB\"; fi; sleep 1" \
 		>/dev/null 2>&1 || log "WARNING: console loopback ADB pairing did not complete"
 
+	deploy_sharekey "$dev" "$ip" || :
 	touch "$MARK_DIR/console.${ip}" 2>/dev/null || :
 	log "psportal-console installed and initialized on $ip"
 	return 0
@@ -150,14 +245,18 @@ install_for_ip() {
 		log "both auto-install options disabled; skipping post-root automation"
 		return 0
 	fi
-	log "Jailbreak page detected for $ip; waiting for adbd on ${ip}:5555"
+	# The Jailbreak page is loaded BEFORE the user taps the button, and on FW
+	# 6.0.0 the exploit chain may take a minute or more to bring up adbd. Keep
+	# the window wide enough (5 min) so a late tap is still caught; rc.sh only
+	# installs Vulcan, so missing this window leaves PS Portal Console uninstalled.
+	log "Jailbreak page detected for $ip; waiting up to 300s for adbd on ${ip}:5555"
 
-	while [ "$i" -lt 45 ]; do
+	while [ "$i" -lt 150 ]; do
 		if port_open "$ip" 5555; then
 			connected=1
 			break
 		fi
-		i=$((i + 2))
+		i=$((i + 1))
 		sleep 2
 	done
 	if [ "$connected" != "1" ]; then
@@ -175,14 +274,17 @@ install_for_ip() {
 	fi
 
 	i=0
-	while [ "$i" -lt 3 ]; do
-		if adb connect "${ip}:5555" >/dev/null 2>&1; then
+	while [ "$i" -lt 20 ]; do
+		adb connect "${ip}:5555" >/dev/null 2>&1 || :
+		devs=$(adb devices 2>/dev/null || :)
+		if printf '%s\n' "$devs" | grep -q "^${ip}:5555[[:space:]]*device"; then
 			break
 		fi
 		i=$((i + 1))
-		sleep 2
+		sleep 1
 	done
-	if ! adb devices 2>/dev/null | grep -q "^${ip}:5555[[:space:]]*device"; then
+	devs=$(adb devices 2>/dev/null || :)
+	if ! printf '%s\n' "$devs" | grep -q "^${ip}:5555[[:space:]]*device"; then
 		log "adb connect failed for ${ip}:5555 (ADB key mismatch or authorization refused)"
 		return 1
 	fi
@@ -193,20 +295,36 @@ install_for_ip() {
 		pkg=${component%%/*}
 		[ -n "$pkg" ] || pkg="dev.vulcanlauncher"
 		# On FW 6.0.0/7.3.0 the fw73 chain's rc.sh installs and opens Vulcan by
-		# itself; do not run a second adb install (it can race rc.sh's pm install).
+		# itself. adbd appears BEFORE rc.sh finishes `pm install`, so give it a
+		# few seconds to land before considering our own install; a failed
+		# launcher install must NEVER abort Console initialization below.
 		installed=$(timeout 30 adb -s "${ip}:5555" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
 		case "$installed" in
 			package:*)
 				log "launcher $pkg already installed on $ip (rc.sh or prior run)"
 				;;
 			*)
-				rc=0
-				timeout 180 adb -s "${ip}:5555" install -r "$apk" >/dev/null 2>&1 || rc=$?
-				if [ "$rc" -ne 0 ]; then
-					log "adb install failed (rc=$rc) for $ip"
-					return 1
-				fi
-				log "launcher APK installed on $ip"
+				tries=0
+				while [ "$tries" -lt 4 ]; do
+					sleep 2
+					installed=$(timeout 30 adb -s "${ip}:5555" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
+					case "$installed" in package:*) break ;; esac
+					tries=$((tries + 1))
+				done
+				case "$installed" in
+					package:*)
+						log "launcher $pkg installed by rc.sh on $ip (after ${tries} retries)"
+						;;
+					*)
+						rc=0
+						out=$(timeout 180 adb -s "${ip}:5555" install -r "$apk" 2>&1) || rc=$?
+						if [ "$rc" -ne 0 ]; then
+							log "WARNING: launcher adb install failed (rc=$rc) on $ip: $(echo "$out" | tail -n 3 | tr '\n' ' '); continuing with console setup"
+						else
+							log "launcher APK installed on $ip"
+						fi
+						;;
+				esac
 				;;
 		esac
 
@@ -230,6 +348,16 @@ install_for_ip() {
 		log "auto_install_console=0; skipping PS Portal Console on $ip"
 	else
 		install_console "$ip" || :
+	fi
+	# Bring Vulcan back to the foreground after post-root setup. On FW 6.0.0
+	# Qmaster's update WebView ignores window.close(), and root_ui.js restores
+	# its Jailbreak button after 25 s while the page stays visible. Starting
+	# the HOME launcher backgrounds that WebView so the user lands on the
+	# launcher and the button cannot revert.
+	if [ "$want_launcher" != "0" ] && [ -n "$component" ]; then
+		wait_adb_dev "$ip" || :
+		timeout 20 adb -s "${ip}:5555" shell "am start -n '$component'" \
+			>/dev/null 2>&1 || log "WARNING: could not foreground $component on $ip"
 	fi
 	touch "$MARK_DIR/done.${ip}" 2>/dev/null || :
 	log "post-root automation complete for $ip"
@@ -261,15 +389,46 @@ scan_once() {
 
 	# Match /root_ui.js on any intercepted host: FW 6.0.0/7.3.x can load the
 	# exploit page from the PSN sign-in WebView (ca.account.sony.com), not only
-	# from www.playstation.com.
-	hit=$(echo "$new_lines" | grep -E 'GET [^ ]+ /root_ui\.js' | tail -n 1)
+	# from www.playstation.com. access.log lines are
+	# "<HH:MM:SS> <ip> GET <host>/root_ui.js?v=<hash>" (host and path joined),
+	# so there is NO space between host and /root_ui.js.
+	hit=$(echo "$new_lines" | grep -E 'GET [^ ]+/root_ui\.js' | tail -n 1)
 	[ -n "$hit" ] || return 0
 	ip=$(echo "$hit" | awk '{print $2}')
 	[ -n "$ip" ] || return 0
-	[ -f "$MARK_DIR/done.${ip}" ] && return 0
 	fixed=$(uci_get "${CONF}.global.portal_ip")
 	resolved=$(resolve_portal_ip "$fixed") || :
 	[ -n "$resolved" ] && ip="$resolved"
+
+	# access.log is written BEFORE pspp_server.py's ready gate decides the
+	# response. When the Portal is already ready, a WebView reload of
+	# root_ui.js is answered with the local "already jailbroken" page, yet
+	# still appears here. Do not replay post-root automation in that case:
+	# install_console re-launches Console with --ez trigger_tcp_pair true,
+	# whose loopback 5555 pairing pops the "Allow USB debugging?" dialog, and
+	# re-deploys the Share-key daemon. This check is LIVE (30 s freshness),
+	# never a persistent skip, so a Portal reboot (5555 down -> ready=false)
+	# still triggers the full post-root cycle on the next Jailbreak load.
+	state_file="$state_dir/portal_state.json"
+	if [ -f "$state_file" ] && command -v python3 >/dev/null 2>&1 && \
+	   python3 -c '
+import json, os, sys, time
+try:
+    if time.time() - os.path.getmtime(sys.argv[1]) > 30:
+        sys.exit(1)
+    st = json.load(open(sys.argv[1]))
+    sys.exit(0 if (st.get("ready") and (not st.get("ip") or st.get("ip") == sys.argv[2])) else 1)
+except Exception:
+    sys.exit(1)' "$state_file" "$ip"; then
+		log "already ready for $ip; skipping repeated post-root automation"
+		return 0
+	fi
+
+	# Every fresh Jailbreak page load starts a new root cycle. Clear the
+	# per-IP done marks so post-root re-checks Android settings that qmaster
+	# resets on Portal reboot (adb_wifi_enabled, accessibility allowlist) while
+	# still skipping APK re-installation via pm path checks.
+	rm -f "$MARK_DIR/done.${ip}" "$MARK_DIR/console.${ip}" 2>/dev/null || :
 	install_for_ip "$ip" || :
 	return 0
 }

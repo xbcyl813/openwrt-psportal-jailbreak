@@ -158,6 +158,10 @@ if [ "$auto_console" != "0" ]; then
 	if [ -s /usr/share/psportal/psportal-console.apk ]; then
 		echo "[ OK ] PS Portal Console APK present"
 		PASS=$((PASS + 1))
+		check "Share-key -> Vulcan listener script present" \
+			"[ -s /usr/share/psportal/portal-sharekey.sh ]"
+		check "Share-key guardian watcher running" \
+			"ps -w 2>/dev/null | grep -q '[p]sportal-sharekey-guard'"
 	else
 		echo "[INFO] PS Portal Console APK not uploaded (optional; auto-install will skip it)"
 	fi
@@ -165,6 +169,20 @@ fi
 if [ "$auto_launcher" != "0" ] || [ "$auto_console" != "0" ]; then
 	check "post-root watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-postroot'"
 fi
+
+echo ""
+echo "=== READY GATE ==="
+gate_ready=$(uci -q get "${CONF}.global.gate_on_ready" 2>/dev/null || :)
+[ -n "$gate_ready" ] || gate_ready="1"
+check "gate_on_ready is 0 or 1" "[ '$gate_ready' = '0' ] || [ '$gate_ready' = '1' ]"
+check "psportal-status detector installed" "[ -x /usr/bin/psportal-status ]"
+check "readiness watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-status --watch'"
+
+echo ""
+echo "=== APK DELIVERY ==="
+check "APK delivery helper installed" "[ -x /usr/bin/psportal-deliver-apk ]"
+check "APK delivery token available" "/usr/bin/psportal-deliver-apk --token >/dev/null 2>&1"
+check "Same-origin APK delivery CGI installed" "[ -x /www/cgi-bin/psportal-deliver ]"
 
 echo ""
 echo "RESULT: PASS=$PASS FAIL=$FAIL"

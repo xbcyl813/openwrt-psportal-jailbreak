@@ -24,13 +24,19 @@ OpenWrt differences from 7_3_0_WIP/pspp_server.py:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import http.server
+import json
 import os
+import re
+import secrets
 import signal
 import socket
 import socketserver
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -41,6 +47,8 @@ PROBE_HOSTS = {
     "connectivitycheck.android.com",
     "connectivitycheck.gstatic.cn",
     "clients3.google.com",
+    "connect.rom.miui.com",
+    "connectivitycheck.platform.hicloud.com",
 }
 SAN_HOSTS = {
     "dwc.dl.playstation.net",
@@ -50,6 +58,9 @@ SAN_HOSTS = {
     "connectivitycheck.gstatic.com",
     "www.google.com",
     "play.googleapis.com",
+    # Domestic Captive Portal probes (matching the validated ESP32-S3 firmware)
+    "connect.rom.miui.com",
+    "connectivitycheck.platform.hicloud.com",
 }
 INTERCEPT_HOSTS = SAN_HOSTS | PROBE_HOSTS
 CHEAP_PATHS = {"/_beacon", "/_hb", "/_report", "/favicon.ico"}
@@ -76,6 +87,24 @@ FW_PRODUCT_IDS = {
     "KocLA7e43tqn05x2EwHzRpd8UbJrk1mu": "fw73",     # 6.0.0 BETA
 }
 NTP_EPOCH_1900 = 2208988800
+# Status cache written by psportal-status --watch. If it goes stale, never
+# gate the exploit page (fail open so a rebooted Portal can re-jailbreak).
+GATE_MAX_AGE = 30
+READY_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PS Portal Ready</title>
+<style>body{margin:0;padding:28px;background:#0f172a;color:#e2e8f0;font:15px/1.7 system-ui,sans-serif}
+.card{max-width:520px;margin:0 auto;padding:22px 26px;background:#1e293b;border:1px solid #334155;border-radius:12px}
+h1{margin:0 0 10px;font-size:20px;color:#4ade80}
+code{background:#0f172a;padding:2px 6px;border-radius:4px}
+.muted{color:#94a3b8;font-size:13px}</style></head><body><div class="card">
+<h1>PS Portal 已就绪</h1>
+<p>本机（<code>{{CLIENT}}</code>）在当前开机周期内已完成越狱：Vulcan Launcher 与 PS Portal Console 已安装，HOME 角色与控制台快捷键已配置，ADB 5555 已授权。</p>
+<ul><li>按 <b>音量 + / 音量 -</b> 呼出 PS Portal 控制台</li>
+<li>按 <b>Share</b> 返回 Vulcan 启动器</li></ul>
+<p class="muted">本页由路由器本地生成，不连接索尼服务器，不触发固件更新，也不重复执行漏洞链。<br/>
+Portal 完全重启后临时 root 与 ADB 会复位，届时会自动恢复越狱引导页。</p>
+</div></body></html>""".encode("utf-8")
 
 
 def log(msg: str) -> None:
@@ -200,11 +229,11 @@ def run_dns(bind_ip: str, gw_ip: str, redirect_all: bool) -> None:
 
 
 # ---------------------------------------------------------------- NTP :123 -
-def run_ntp(bind_ip: str) -> None:
+def run_ntp(bind_ip: str, cert_mtime: float = 0.0) -> None:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((bind_ip, 123))
-    log(f"NTP  {bind_ip}:123 real-time SNTP (router clock must be synced)")
+    log(f"NTP  {bind_ip}:123 real-time SNTP (floor={int(cert_mtime) or 'none'})")
     while True:
         try:
             req, peer = s.recvfrom(512)
@@ -212,7 +241,11 @@ def run_ntp(bind_ip: str) -> None:
             continue
         if len(req) < 48 or (req[0] & 0x07) != 3:
             continue
-        now = int(time.time()) + NTP_EPOCH_1900
+        # If the router boots before NTP has synced its own clock, answering
+        # with an old system time would make our recently-issued TLS leaf look
+        # "not yet valid" to Chromium 109 (ERR_CERT_NOT_YET_VALID). Never
+        # answer earlier than the certificate's issue time (file mtime).
+        now = int(max(time.time(), cert_mtime)) + NTP_EPOCH_1900
         resp = bytearray(48)
         resp[0] = 0x24          # LI=0 VN=4 mode=4
         resp[1] = 2             # stratum 2
@@ -230,7 +263,9 @@ def run_ntp(bind_ip: str) -> None:
 # ------------------------------------------------------------- HTTP/HTTPS --
 def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                  state_dir: str, apk_path: str | None, signin: str = "page",
-                 www_legacy: str | None = None, chain_mode: str = "auto"):
+                 www_legacy: str | None = None, chain_mode: str = "auto",
+                 jwt_fw73: bytes | None = None, gate_on_ready: bool = False,
+                 status_file: str | None = None):
     auto_chain = (chain_mode == "auto" and bool(www_legacy)
                   and os.path.isfile(os.path.join(www_legacy, "index.html")))
     chain_dirs = {"fw73": www_dir}
@@ -259,15 +294,131 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
             p = self.path.split("?")[0].split("#")[0]
             return p or "/"
 
-        def _send(self, code: int, body: bytes = b"", ctype: str | None = None) -> None:
+        def _send(self, code: int, body: bytes = b"", ctype: str | None = None,
+                  extra_headers: dict[str, str] | None = None) -> None:
             self.send_response(code)
             if ctype:
                 self.send_header("Content-Type", ctype)
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store, max-age=0")
             self.end_headers()
             if self.command != "HEAD" and body:
                 self.wfile.write(body)
+
+        def _cors(self) -> dict[str, str]:
+            return {
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "POST, OPTIONS",
+                "Access-Control-Allow-Headers": "X-PSPP-Token, Content-Type",
+            }
+
+        def _reply_json(self, code: int, obj: dict) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self._send(code, body, "application/json; charset=utf-8", self._cors())
+
+        def _deliver_token(self) -> str:
+            """Shared secret with the local LuCI page (tmpfs only, root readable)."""
+            path = os.path.join(state_dir, "deliver_token")
+            try:
+                if os.path.isfile(path):
+                    tok = open(path, "r").read().strip()
+                    if len(tok) >= 32:
+                        return tok
+            except OSError:
+                pass
+            tok = secrets.token_hex(24)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, tok.encode())
+            finally:
+                os.close(fd)
+            return tok
+
+        def _ready_portal_ip(self) -> str | None:
+            """Current rooted Portal IP from live psportal-status (30s freshness)."""
+            if not status_file:
+                return None
+            try:
+                if time.time() - os.path.getmtime(status_file) > GATE_MAX_AGE:
+                    return None
+                with open(status_file, "r") as f:
+                    st = json.load(f)
+                if not st.get("ready"):
+                    return None
+                ip = st.get("ip")
+                return ip if isinstance(ip, str) and re.fullmatch(r"[0-9.]+", ip) else None
+            except (OSError, ValueError, TypeError):
+                return None
+
+        def _handle_apk_deliver(self) -> None:
+            """Stream an APK from the LuCI page straight to the rooted Portal.
+
+            The APK is never stored on the router's overlay flash: it goes
+            through a tmpfs staging file owned by psportal-deliver-apk and is
+            deleted as soon as adb push + pm install finish.
+            """
+            if self.command == "OPTIONS":
+                self._send(204, extra_headers=self._cors())
+                return
+            if self.command != "POST":
+                self._reply_json(405, {"ok": False, "error": "POST required"})
+                return
+            supplied = self.headers.get("X-PSPP-Token", "")
+            if not hmac.compare_digest(supplied, self._deliver_token()):
+                log("    -> APK deliver rejected: bad token")
+                self._reply_json(403, {"ok": False, "error": "invalid delivery token"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                size = 0
+            if size <= 4 or size > 200 * 1024 * 1024:
+                self._reply_json(400, {"ok": False, "error": "invalid APK size"})
+                return
+            ip = self._ready_portal_ip()
+            if not ip:
+                log("    -> APK deliver rejected: Portal not ready")
+                self._reply_json(503, {"ok": False,
+                                       "error": "Portal not ready; jailbreak first"})
+                return
+            magic = self.rfile.read(4)
+            if magic != b"PK\x03\x04":
+                self._reply_json(400, {"ok": False, "error": "not an APK/ZIP file"})
+                return
+            log(f"    -> APK deliver to {ip}:5555 ({size}B), streaming from {self.client_address[0]}")
+            proc = subprocess.Popen(
+                ["/usr/bin/psportal-deliver-apk", "--ip", ip, "--size", str(size)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            remaining = size - 4
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(magic)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    proc.stdin.write(chunk)
+                    remaining -= len(chunk)
+                proc.stdin.close()
+                # Python 3.11 communicate() flushes proc.stdin; detach it first.
+                proc.stdin = None
+                out, err = proc.communicate(timeout=240)
+            except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as e:
+                proc.kill()
+                proc.communicate()
+                log(f"    -> APK deliver stream error: {e}")
+                self._reply_json(502, {"ok": False, "error": f"delivery stream failed: {e}"})
+                return
+            try:
+                body = json.loads(out.decode("utf-8"))
+            except ValueError:
+                body = {"ok": False, "error": (err or out).decode("utf-8", "replace")[-600:]}
+            log(f"    -> APK deliver {'OK' if body.get('ok') else 'FAILED'} "
+                f"{size}B to {ip}: {str(body.get('error') or body.get('install_output') or '')[:200]}")
+            self._reply_json(200 if body.get("ok") else 502, body)
 
         def _drain(self) -> None:
             try:
@@ -287,6 +438,49 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
             except OSError:
                 pass
 
+        def _is_ready(self) -> bool:
+            """Live jailbreak state from psportal-status, keyed by client IP."""
+            if not gate_on_ready or not status_file:
+                return False
+            try:
+                if time.time() - os.path.getmtime(status_file) > GATE_MAX_AGE:
+                    return False
+                with open(status_file, "r") as f:
+                    st = json.load(f)
+                if not st.get("ready"):
+                    return False
+                ip = st.get("ip")
+                return (not ip) or ip == self.client_address[0]
+            except (OSError, ValueError, TypeError):
+                return False
+
+        def _serve_ready(self) -> None:
+            log(f"    -> already jailbroken; serving local ready page for {self.client_address[0]}")
+            body = READY_PAGE.replace(b"{{CLIENT}}", self.client_address[0].encode("ascii", "ignore"))
+            self._send(200, body, "text/html; charset=utf-8")
+
+        def _bust_html(self, data: bytes, cur_www: str) -> bytes:
+            """Rewrite script ?v= to content hashes (same scheme as upstream
+            tools/make_web_content.py) so the WebView can never mix a cached
+            root_adb.js with a different root_adb_payload.js."""
+            hashes = {}
+            for fn, _ctype in PAGE_FILES.values():
+                if fn.endswith(".js"):
+                    try:
+                        with open(os.path.join(cur_www, fn), "rb") as f:
+                            hashes["/" + fn] = hashlib.sha256(f.read()).hexdigest()[:12]
+                    except OSError:
+                        pass
+
+            def repl(m):
+                path = m.group(2).decode("ascii", "ignore")
+                h = hashes.get(path)
+                if h is None:
+                    return m.group(0)
+                return m.group(1) + m.group(2) + b"?v=" + h.encode("ascii") + m.group(1)
+
+            return re.sub(rb'(["\'])(/[^"\']*?\.js)(?:\?[^"\']*)?\1', repl, data)
+
         def _serve_page(self, entry) -> None:
             cur_www = self._www_for()
             fpath = os.path.join(cur_www, entry[0])
@@ -296,6 +490,7 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
             data = open(fpath, "rb").read()
             if entry[0] == "index.html":
                 data = data.replace(b"{{CLIENT}}", self.client_address[0].encode())
+                data = self._bust_html(data, cur_www)
             elif entry[0].endswith(".js") and gw_ip != "192.168.4.1":
                 # The validated fw73/6.0.0 chain hardcodes the ESP32 AP gateway
                 # (192.168.4.1) for /launcher.apk and /rb exfil. Rewrite at
@@ -313,6 +508,11 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
             self._append_state("access.log", (
                 f"{time.strftime('%H:%M:%S')} {self.client_address[0]} "
                 f"{self.command} {host}{self.path}\n").encode())
+
+            # Local LuCI -> Portal APK delivery (no APK kept on router flash)
+            if path == "/_install_apk":
+                self._handle_apk_deliver()
+                return
 
             # Debug / exfil endpoints used by the WIP root_adb.js
             if path == "/cmd":
@@ -340,6 +540,17 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                     self._send(200)
                 return
 
+            # Beacon/report sink: handled before Host routing so a page loaded
+            # via --signin page (ca.account.sony.com) reports to /_report too.
+            if path in CHEAP_PATHS or path.startswith("/_report"):
+                q = parse_qs(urlparse(self.path).query)
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0)) \
+                    if self.command == "POST" else b""
+                log(f"    REPORT t={q.get('t', ['?'])[0]} m={q.get('m', ['?'])[0][:400]} "
+                    f"body={body[:200]!r}")
+                self._send(204)
+                return
+
             if path.startswith("/rb") or path.startswith("/ua"):
                 n = int(self.headers.get("Content-Length", "0") or 0)
                 body = self.rfile.read(n) if n else b""
@@ -350,18 +561,38 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
 
             if host == "dwc.dl.playstation.net":
                 if path.endswith("/info.json"):
-                    log("    -> update manifest JWT")
-                    if auto_chain:
-                        pid = path.split("/dwc/prod/", 1)[-1].split("/", 1)[0]
-                        chain = FW_PRODUCT_IDS.get(pid)
-                        if chain:
-                            ip = self.client_address[0]
-                            with chain_lock:
-                                old = client_chains.get(ip)
-                                client_chains[ip] = chain
-                            if old != chain:
-                                log(f"    CHAIN {ip} -> {chain} (product={pid[:8]}...)")
-                    self._send(200, jwt_bytes, "application/json")
+                    pid = path.split("/dwc/prod/", 1)[-1].split("/", 1)[0]
+                    chain = FW_PRODUCT_IDS.get(pid)
+                    if chain and auto_chain:
+                        ip = self.client_address[0]
+                        with chain_lock:
+                            old = client_chains.get(ip)
+                            client_chains[ip] = chain
+                        if old != chain:
+                            log(f"    CHAIN {ip} -> {chain} (product={pid[:8]}...)")
+                    # Once the Portal is already jailbroken, qmaster re-fetches
+                    # info.json every time the user returns to the default home
+                    # screen and auto-opens the system-update WebView again.
+                    # A 204/empty body is treated by qmaster as "no internet"
+                    # and triggers a repeating "please connect to the internet"
+                    # error dialog. While live state says ready, return the
+                    # official 6.0.0 signed manifest instead: its
+                    # releaseVersionCode equals the device's running firmware
+                    # and it has no 6.0.0 diff, so qmaster considers the device
+                    # up to date and stays silent. This is realtime: a Portal
+                    # reboot drops adb/5555 -> ready=false -> the fw73 8.0.0
+                    # manifest is served again for the next root cycle.
+                    if self._is_ready():
+                        log("    -> up-to-date manifest (already ready; no update prompt)")
+                        self._send(200, jwt_bytes, "application/json")
+                        return
+                    # 6.x/7.x product IDs need their own signed manifest: serving
+                    # the 5.1.0 manifest to a 6.0.0 Portal triggers 0x8320020A
+                    # and prevents the system-software WebView from opening.
+                    use_jwt = jwt_fw73 if (chain == "fw73" and jwt_fw73) else jwt_bytes
+                    log(f"    -> update manifest JWT ({'fw73' if use_jwt is not jwt_bytes else 'default'}, "
+                        f"product={pid[:8]}...)")
+                    self._send(200, use_jwt, "application/json")
                 elif path.endswith(".pup"):
                     self._send(404)
                 else:
@@ -382,7 +613,10 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                 fn = PAGE_FILES.get(path)
                 if signin == "page" and self.command in ("GET", "HEAD") and (
                         path.startswith("/api/authz/v3/oauth/authorize") or fn):
-                    self._serve_page(fn or PAGE_FILES["/"])
+                    if self._is_ready():
+                        self._serve_ready()
+                    else:
+                        self._serve_page(fn or PAGE_FILES["/"])
                     return
                 self._drain()
                 self._send(400, SSO_REFUSED, "application/json")
@@ -410,26 +644,25 @@ def make_handler(www_dir: str, jwt_bytes: bytes, gw_ip: str,
                 return
 
             if host == "www.playstation.com":
-                if path in CHEAP_PATHS or path.startswith("/_report"):
-                    q = parse_qs(urlparse(self.path).query)
-                    body = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0)) \
-                        if self.command == "POST" else b""
-                    log(f"    REPORT t={q.get('t', ['?'])[0]} m={q.get('m', ['?'])[0][:400]} "
-                        f"body={body[:200]!r}")
-                    self._send(204)
-                    return
                 entry = PAGE_FILES.get(path)
+                if entry is None:
+                    # Nested/hashed system-software URLs may request JS by basename
+                    # (e.g. /...system-software/root_adb.js) instead of /root_adb.js.
+                    entry = PAGE_FILES.get("/" + path.rsplit("/", 1)[-1])
                 if entry is None:
                     if path.endswith(ASSET_SUFFIXES):
                         self._send(404)
                         return
                     entry = PAGE_FILES["/"]
-                self._serve_page(entry)
+                if self._is_ready():
+                    self._serve_ready()
+                else:
+                    self._serve_page(entry)
                 return
 
             self._send(204)
 
-        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = _dispatch
+        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = _dispatch
 
         def log_message(self, *args):
             pass
@@ -456,30 +689,47 @@ def main() -> None:
     ap.add_argument("--chain-mode", choices=("auto", "fixed"), default="auto",
                     help="auto picks the chain from the Portal update-check product ID")
     ap.add_argument("--jwt", default="/usr/share/pspp/info.json.jwt")
+    ap.add_argument("--jwt-fw73", default=None,
+                    help="signed update manifest for 6.x/7.x product IDs "
+                         "(default: info.json.jwt.fw73 next to --jwt)")
     ap.add_argument("--cert", default="/usr/share/pspp/server.pem")
     ap.add_argument("--key", default="/usr/share/pspp/leaf_key.pem")
     ap.add_argument("--apk", default=None, help="optional /launcher.apk file")
     ap.add_argument("--signin", choices=("page", "refuse"), default="page",
                     help="what the PSN sign-in WebView gets: exploit page (default) or invalid_grant")
     ap.add_argument("--state-dir", default="/tmp/pspp")
+    ap.add_argument("--gate-on-ready", action="store_true",
+                    help="serve a local ready page instead of exploit assets "
+                         "when psportal-status reports live readiness")
+    ap.add_argument("--status-file", default=None,
+                    help="status JSON written by psportal-status "
+                         "(default: <state_dir>/portal_state.json)")
     args = ap.parse_args()
 
     os.makedirs(args.state_dir, exist_ok=True)
+    status_file = args.status_file or os.path.join(args.state_dir, "portal_state.json")
     jwt_bytes = open(args.jwt, "rb").read()
-    log(f"www={args.www} jwt={len(jwt_bytes)}B cert={args.cert}")
+    jwt_fw73_path = args.jwt_fw73 or os.path.join(
+        os.path.dirname(args.jwt), "info.json.jwt.fw73")
+    jwt_fw73 = open(jwt_fw73_path, "rb").read() if os.path.isfile(jwt_fw73_path) else None
+    log(f"www={args.www} jwt={len(jwt_bytes)}B "
+        f"jwt_fw73={len(jwt_fw73) if jwt_fw73 else 0}B cert={args.cert}")
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
 
+    cert_mtime = os.path.getmtime(args.cert) if os.path.isfile(args.cert) else 0.0
     threading.Thread(target=run_dns, args=(args.dns_bind, args.gw, args.all), daemon=True).start()
-    threading.Thread(target=run_ntp, args=(args.bind,), daemon=True).start()
+    threading.Thread(target=run_ntp, args=(args.bind, cert_mtime), daemon=True).start()
 
     handler = make_handler(args.www, jwt_bytes, args.gw, args.state_dir, args.apk, args.signin,
-                           args.www_legacy, args.chain_mode)
+                           args.www_legacy, args.chain_mode, jwt_fw73,
+                           args.gate_on_ready, status_file)
     log(f"chain mode: {args.chain_mode} (fw73={args.www}, "
         f"legacy={args.www_legacy if args.chain_mode == 'auto' else 'disabled'})")
     log(f"sign-in route: {'exploit page' if args.signin == 'page' else 'invalid_grant'}")
+    log(f"ready gate: {'on' if args.gate_on_ready else 'off'} ({status_file})")
     httpd = Server((args.bind, 80), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log(f"HTTP  {args.bind}:80")

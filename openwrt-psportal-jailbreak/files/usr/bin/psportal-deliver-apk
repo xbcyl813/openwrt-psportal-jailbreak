@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Stream an APK from stdin to a rooted PS Portal over ADB and install it.
+
+Designed for the LuCI "Deliver APK" feature: the APK is buffered only in a
+tmpfs temporary file (/tmp/psportal, never overlay flash) while adb pushes it
+to /data/local/tmp on the Portal. Both temporary files are removed in finally
+so nothing is left behind on the router or on the Portal.
+
+Usage:
+  psportal-deliver-apk --token
+  psportal-deliver-apk --ip 192.168.10.244 --size 123456 < app.apk
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+STATE_DIR = "/tmp/psportal"
+TOKEN_FILE = os.path.join(STATE_DIR, "deliver_token")
+ADB_ENV = dict(os.environ,
+               HOME="/tmp/psportal/adbhome",
+               ADB_VENDOR_KEYS="/usr/share/psportal")
+MAX_SIZE = 200 * 1024 * 1024
+CHUNK = 65536
+DEVICE_DIR = "/data/local/tmp"
+
+
+def get_token() -> str:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        if os.path.isfile(TOKEN_FILE):
+            tok = open(TOKEN_FILE, "r").read().strip()
+            if len(tok) >= 32:
+                return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(24)
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, tok.encode())
+    finally:
+        os.close(fd)
+    return tok
+
+
+def adb(argv: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(["adb"] + argv, env=ADB_ENV,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--token", action="store_true", help="print local delivery token")
+    ap.add_argument("--ip", help="Portal IP (ADB TCP 5555)")
+    ap.add_argument("--size", type=int, default=0, help="expected APK size in bytes")
+    args = ap.parse_args()
+
+    if args.token:
+        print(get_token())
+        return 0
+
+    t0 = time.time()
+    result: dict = {"ok": False, "ip": args.ip, "size": 0, "elapsed": 0}
+    tmp_path = None
+    dev_path = None
+
+    try:
+        if not args.ip or args.size <= 0 or args.size > MAX_SIZE:
+            raise ValueError("invalid --ip or --size")
+
+        os.makedirs(STATE_DIR, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".deliver-", suffix=".apk", dir=STATE_DIR)
+        remaining = args.size
+        magic = b""
+        with os.fdopen(fd, "wb") as out:
+            while remaining > 0:
+                chunk = sys.stdin.buffer.read(min(CHUNK, remaining))
+                if not chunk:
+                    break
+                if not magic:
+                    magic = chunk[:4]
+                out.write(chunk)
+                remaining -= len(chunk)
+            out.flush()
+        if remaining != 0:
+            raise ValueError(f"truncated upload: missing {remaining} bytes")
+        if magic != b"PK\x03\x04":
+            raise ValueError("not an APK/ZIP file (missing PK header)")
+
+        result["size"] = args.size
+        result["sha256"] = ""
+        h = hashlib.sha256()
+        with open(tmp_path, "rb") as f:
+            for chunk in iter(lambda: f.read(CHUNK), b""):
+                h.update(chunk)
+        result["sha256"] = h.hexdigest()
+
+        dev = f"{args.ip}:5555"
+        c = adb(["connect", dev], timeout=25)
+        if "connected to" not in c.stdout and "already connected" not in c.stdout:
+            raise RuntimeError("adb connect failed: " + (c.stdout + c.stderr).strip())
+
+        dev_path = f"{DEVICE_DIR}/.pspp-deliver-{os.getpid()}.apk"
+        c = adb(["-s", dev, "push", tmp_path, dev_path], timeout=180)
+        if c.returncode != 0:
+            raise RuntimeError("adb push failed: " + (c.stdout + c.stderr).strip()[-600:])
+
+        c = adb(["-s", dev, "shell", f"pm install -r {dev_path}"], timeout=180)
+        output = (c.stdout + c.stderr).strip()
+        result["install_output"] = output[-600:]
+        if "Success" not in output:
+            raise RuntimeError("pm install failed: " + output[-600:])
+
+        result["ok"] = True
+    except Exception as e:
+        result["error"] = str(e)
+    finally:
+        # Never leave the APK on the router (tmpfs) or on the Portal.
+        if dev_path and args.ip:
+            try:
+                adb(["-s", f"{args.ip}:5555", "shell", f"rm -f {dev_path}"], timeout=15)
+            except Exception:
+                pass
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        result["elapsed"] = round(time.time() - t0, 2)
+
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

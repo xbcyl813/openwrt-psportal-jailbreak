@@ -257,3 +257,90 @@ msgstr "自动安装策略"
 
 msgid "At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation."
 msgstr "Vulcan 启动器与 Portal 控制台至少需启用一项，以便越狱后自动安装。"
+
+msgid "PS Portal status:"
+msgstr "PS Portal 状态："
+
+msgid "Reading..."
+msgstr "读取中..."
+
+msgid "PS Portal not connected"
+msgstr "PS Portal 未接入"
+
+msgid "Jailbroken (ready in current boot cycle)"
+msgstr "已越狱（本次开机周期内就绪）"
+
+msgid "ADB: %s | Launcher: %s | Console: %s | HOME: %s | Hotkey: %s"
+msgstr "ADB：%s | 启动器：%s | 控制台：%s | 默认桌面：%s | 快捷键：%s"
+
+msgid "yes"
+msgstr "是"
+
+msgid "no"
+msgstr "否"
+
+msgid "Jailbreak expired after Portal reboot"
+msgstr "Portal 重启后越狱已失效"
+
+msgid "ADB 5555 is gone; open the system update page once to run the jailbreak again."
+msgstr "ADB 5555 已断开；请打开一次系统更新详情页以重新执行越狱。"
+
+msgid "Portal connected, not jailbroken"
+msgstr "Portal 已接入，尚未越狱"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Status unavailable"
+msgstr "状态不可用"
+
+msgid "Skip exploit page when already jailbroken"
+msgstr "已越狱时跳过漏洞页"
+
+msgid "When the Portal is already jailbroken in the current boot cycle (ADB 5555 authorised with Vulcan/Console and HOME role ready), serve a local ready page instead of the exploit page and skip post-root setup. After a Portal reboot ADB resets, so the exploit page returns automatically for re-jailbreaking."
+msgstr "当 Portal 在当前开机周期内已越狱（ADB 5555 已授权，Vulcan/控制台与 HOME 角色就绪）时，返回本地「已就绪」页而不再下发漏洞页，也不重复执行越狱后安装。Portal 重启后 ADB 会复位，漏洞页将自动恢复以便再次越狱。"
+
+msgid "Deliver APK to Portal"
+msgstr "向 Portal 投递安装 APK"
+
+msgid "Install an APK directly from your computer onto the jailbroken Portal over ADB. The APK is only buffered in router RAM (/tmp) and deleted immediately after installation; it is never written to flash or kept on the router."
+msgstr "通过 ADB 将电脑上的 APK 直接投递安装到已越狱的 Portal。APK 仅在路由器内存盘（/tmp）中短暂中转，安装完成后立即删除，不写入闪存、也不会留在路由器上。"
+
+msgid "Select APK file"
+msgstr "选择 APK 文件"
+
+msgid "Requires an active jailbreak (status ready). The APK is pushed to the Portal with adb, installed with pm install -r, and all temporary files are removed on both sides."
+msgstr "需要 Portal 处于已越狱就绪状态。APK 通过 adb 推送到 Portal，以 pm install -r 安装，完成后两端临时文件都会删除。"
+
+msgid "Deliver and Install"
+msgstr "投递并安装"
+
+msgid "Select an APK file first."
+msgstr "请先选择一个 APK 文件。"
+
+msgid "Please choose a .apk file."
+msgstr "请选择 .apk 文件。"
+
+msgid "Preparing delivery..."
+msgstr "正在准备投递..."
+
+msgid "Delivering %s: %d / %d bytes"
+msgstr "正在投递 %s：%d / %d 字节"
+
+msgid "Cannot reach the plugin delivery endpoint"
+msgstr "无法连接插件投递端点"
+
+msgid "File: %s (%d bytes)"
+msgstr "文件：%s（%d 字节）"
+
+msgid "Elapsed: %s s"
+msgstr "耗时：%s 秒"
+
+msgid "Installation succeeded."
+msgstr "安装成功。"
+
+msgid "Installation failed."
+msgstr "安装失败。"
+
+msgid "APK delivery failed: "
+msgstr "APK 投递失败："

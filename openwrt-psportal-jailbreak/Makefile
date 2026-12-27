@@ -67,16 +67,21 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/usr/bin
 	$(INSTALL_DIR) $(1)/usr/share/psportal/www $(1)/usr/share/psportal/www-fw73
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/psportal-jailbreak
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/psportal-jailbreak $(1)/www/cgi-bin
 	$(INSTALL_DATA) ./files/etc/config/psportal $(1)/etc/config/psportal
 	$(INSTALL_BIN) ./files/etc/init.d/openwrt-psportal-jailbreak $(1)/etc/init.d/openwrt-psportal-jailbreak
 	$(INSTALL_BIN) ./files/usr/bin/psportal-setup $(1)/usr/bin/psportal-setup
 	$(INSTALL_BIN) ./files/usr/bin/psportal-teardown $(1)/usr/bin/psportal-teardown
 	$(INSTALL_BIN) ./files/usr/bin/psportal-check $(1)/usr/bin/psportal-check
 	$(INSTALL_BIN) ./files/usr/bin/psportal-postroot $(1)/usr/bin/psportal-postroot
+	$(INSTALL_BIN) ./files/usr/bin/psportal-status $(1)/usr/bin/psportal-status
+	$(INSTALL_BIN) ./files/usr/bin/psportal-sharekey-guard $(1)/usr/bin/psportal-sharekey-guard
 	$(INSTALL_BIN) ./files/usr/bin/psportal-assets $(1)/usr/bin/psportal-assets
+	$(INSTALL_BIN) ./files/usr/bin/psportal-deliver-apk $(1)/usr/bin/psportal-deliver-apk
+	$(INSTALL_BIN) ./files/www/cgi-bin/psportal-deliver $(1)/www/cgi-bin/psportal-deliver
 	$(INSTALL_DATA) ./files/usr/share/psportal/pspp_server.py $(1)/usr/share/psportal/pspp_server.py
 	$(INSTALL_DATA) ./files/usr/share/psportal/info.json.jwt $(1)/usr/share/psportal/info.json.jwt
+	$(INSTALL_DATA) ./files/usr/share/psportal/info.json.jwt.fw73 $(1)/usr/share/psportal/info.json.jwt.fw73
 	$(INSTALL_DATA) ./files/usr/share/psportal/server.pem $(1)/usr/share/psportal/server.pem
 	@if [ -f ./files/usr/share/psportal/leaf_key.pem ]; then $(INSTALL_CONF) ./files/usr/share/psportal/leaf_key.pem $(1)/usr/share/psportal/leaf_key.pem; fi
 	@if [ -f ./files/usr/share/psportal/adbkey ]; then $(INSTALL_CONF) ./files/usr/share/psportal/adbkey $(1)/usr/share/psportal/adbkey; fi
@@ -84,6 +89,7 @@ define Package/openwrt-psportal-jailbreak/install
 	@if [ -f ./files/usr/share/psportal/vulcan-launcher.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/vulcan-launcher.apk $(1)/usr/share/psportal/vulcan-launcher.apk; fi
 	@if [ -f ./files/usr/share/psportal/psportal-console.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/psportal-console.apk $(1)/usr/share/psportal/psportal-console.apk; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/manifest.sha256 $(1)/usr/share/psportal/manifest.sha256
+	$(INSTALL_DATA) ./files/usr/share/psportal/portal-sharekey.sh $(1)/usr/share/psportal/portal-sharekey.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/index.html $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/v8prim.js $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/root_adb_payload.js $(1)/usr/share/psportal/www/

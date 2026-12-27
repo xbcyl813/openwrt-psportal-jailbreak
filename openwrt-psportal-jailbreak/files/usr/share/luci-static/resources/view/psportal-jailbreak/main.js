@@ -114,6 +114,7 @@ return view.extend({
 		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
 		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
 		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
+		var savedGateOnReady = uci.get('psportal', 'global', 'gate_on_ready') || '1';
 
 		var curEnabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : savedEnabled;
 		var curMac = opts.macOpt ? opts.macOpt.formvalue('global') : savedMac;
@@ -124,6 +125,7 @@ return view.extend({
 		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
 		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
 		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
+		var curGateOnReady = opts.gateOnReadyOpt ? opts.gateOnReadyOpt.formvalue('global') : savedGateOnReady;
 
 		var changes = uci.changes();
 		var hasPending = changes && changes['psportal'] && Object.keys(changes['psportal']).length > 0;
@@ -138,7 +140,8 @@ return view.extend({
 			curBlockWan !== savedBlockWan ||
 			curFwMode !== savedFwMode ||
 			curAutoLauncher !== savedAutoLauncher ||
-			curAutoConsole !== savedAutoConsole
+			curAutoConsole !== savedAutoConsole ||
+			curGateOnReady !== savedGateOnReady
 		);
 	},
 
@@ -163,6 +166,7 @@ return view.extend({
 	},
 
 	showResultModal: function(title, text, isError) {
+		ui.hideModal();
 		var pre = E('pre', {
 			'style': 'background:#f5f5f5; padding:10px 12px; border:1px solid #e3e3e3; border-radius:4px; ' +
 				'font-family:monospace; font-size:12px; line-height:1.5; max-height:360px; overflow-y:auto; ' +
@@ -239,6 +243,50 @@ return view.extend({
 		}));
 	},
 
+	refreshPortalStatus: function(box) {
+		if (!box) return Promise.resolve();
+		var el = box.querySelector('#psportal-jailbreak-status');
+		if (!el) return Promise.resolve();
+		var self = this;
+		return fs.exec('/usr/bin/psportal-status', ['--json']).then(function(res) {
+			var raw = (res && res.stdout || '').trim();
+			var st = null;
+			try { st = JSON.parse(raw); } catch (e) {}
+			var color, html;
+			if (!st || !st.ip) {
+				color = '#667085';
+				html = _('PS Portal not connected');
+			} else if (st.ready) {
+				color = '#2e7d32';
+				html = '<b>' + _('Jailbroken (ready in current boot cycle)') + '</b> — ' + st.ip +
+					'<br/>' + _('ADB: %s | Launcher: %s | Console: %s | HOME: %s | Hotkey: %s').format(
+						st.adb_ready ? _('yes') : _('no'),
+						st.launcher ? _('yes') : _('no'),
+						st.console ? _('yes') : _('no'),
+						st.home_role ? _('yes') : _('no'),
+						st.accessibility ? _('yes') : _('no'));
+			} else if (st.root_ok) {
+				color = '#b45309';
+				html = '<b>' + _('Jailbreak expired after Portal reboot') + '</b> — ' + st.ip +
+					'<br/>' + _('ADB 5555 is gone; open the system update page once to run the jailbreak again.');
+			} else {
+				color = '#667085';
+				html = _('Portal connected, not jailbroken') + ' — ' + st.ip;
+			}
+			el.innerHTML = '<span style="color:' + color + '; font-weight:bold;">' + html + '</span> ' +
+				'<button type="button" id="psportal-status-refresh" class="cbi-button cbi-button-apply" style="margin-left:8px; padding:2px 8px; font-size:12px;">' +
+				_('Refresh') + '</button>';
+			var btn = el.querySelector('#psportal-status-refresh');
+			if (btn) btn.addEventListener('click', function(ev) {
+				ev.preventDefault();
+				return self.refreshPortalStatus(box);
+			});
+			return st;
+		}).catch(function() {
+			el.textContent = _('Status unavailable');
+		});
+	},
+
 	uploadOneFile: function(entry, progressEl) {
 		var file = entry.file;
 		var offset = 0;
@@ -311,6 +359,60 @@ return view.extend({
 		});
 	},
 
+	handleApkDeliver: function(node) {
+		var self = this;
+		var input = node.querySelector('#psportal-apk-deliver-file');
+		var status = node.querySelector('#psportal-apk-deliver-status');
+		var file = input && input.files && input.files[0];
+		if (!file) {
+			ui.addNotification(null, E('p', _('Select an APK file first.')), 'warning');
+			return;
+		}
+		if (!/\.apk$/i.test(file.name)) {
+			ui.addNotification(null, E('p', _('Please choose a .apk file.')), 'warning');
+			return;
+		}
+		if (status) status.textContent = _('Preparing delivery...');
+
+		return new Promise(function(resolve, reject) {
+			var xhr = new XMLHttpRequest();
+			/* Same-origin uhttpd CGI: works on both HTTP and HTTPS LuCI, no CORS
+			 * preflight, no mixed-content blocking, no proxy detours. */
+			xhr.open('POST', '/cgi-bin/psportal-deliver', true);
+			xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+			xhr.upload.onprogress = function(e) {
+				if (e.lengthComputable && status) {
+					status.textContent = _('Delivering %s: %d / %d bytes').format(
+						file.name, e.loaded, e.total);
+				}
+			};
+			xhr.onload = function() {
+				var data;
+				try { data = JSON.parse(xhr.responseText); }
+				catch (e) { data = { ok: false, error: xhr.responseText || ('HTTP ' + xhr.status) }; }
+				resolve({ ok: xhr.status === 200 && !!data.ok, data: data });
+			};
+			xhr.onerror = function() {
+				reject(new Error(_('Cannot reach the plugin delivery endpoint')));
+			};
+			xhr.send(file);
+		}).then(function(r) {
+			var d = r.data || {};
+			var msg = [
+				_('File: %s (%d bytes)').format(file.name, file.size),
+				_('Elapsed: %s s').format(String(d.elapsed || '?')),
+				d.install_output || d.error || ''
+			].filter(Boolean).join('\n');
+			if (status) {
+				status.textContent = r.ok ? _('Installation succeeded.') : _('Installation failed.');
+			}
+			self.showResultModal(_('Deliver APK to Portal'), msg, !r.ok);
+		}).catch(function(err) {
+			if (status) status.textContent = '';
+			ui.addNotification(null, E('p', _('APK delivery failed: ') + (err.message || err)), 'error');
+		});
+	},
+
 	render: function(data) {
 		var self = this;
 		var isFw4 = data[4];
@@ -340,7 +442,8 @@ return view.extend({
 				: '<span style="color:#888888;">' + _('disabled') + '</span>';
 			return '<div style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
 				_('Firewall:') + ' ' + fwHtml + '<br/>' +
-				_('Switch 2 Blocker coexistence:') + ' ' + sw2Html +
+				_('Switch 2 Blocker coexistence:') + ' ' + sw2Html + '<br/>' +
+				_('PS Portal status:') + ' <span id="psportal-jailbreak-status">' + _('Reading...') + '</span>' +
 				'</div>';
 		};
 
@@ -459,6 +562,17 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoConsoleOpt = o;
 
+		o = s.option(form.Flag, 'gate_on_ready', _('Skip exploit page when already jailbroken'),
+			_('When the Portal is already jailbroken in the current boot cycle (ADB 5555 authorised with Vulcan/Console and HOME role ready), serve a local ready page instead of the exploit page and skip post-root setup. After a Portal reboot ADB resets, so the exploit page returns automatically for re-jailbreaking.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'gate_on_ready');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var gateOnReadyOpt = o;
+
 		o = s.option(form.DummyValue, '_autoinstall_warning', _('Auto-install Policy'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -530,6 +644,24 @@ return view.extend({
 			'</div>';
 		};
 
+		o = s.option(form.DummyValue, '_apk_deliver', _('Deliver APK to Portal'),
+			_('Install an APK directly from your computer onto the jailbroken Portal over ADB. The APK is only buffered in router RAM (/tmp) and deleted immediately after installation; it is never written to flash or kept on the router.'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
+				'<div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0;">' +
+					'<label for="psportal-apk-deliver-file" style="font-weight:500;">' + _('Select APK file') + '</label>' +
+					'<input type="file" id="psportal-apk-deliver-file" accept=".apk,application/vnd.android.package-archive" style="max-width:260px;" />' +
+				'</div>' +
+				'<p style="margin:6px 0; font-size:12px; color:#555;">' +
+					_('Requires an active jailbreak (status ready). The APK is pushed to the Portal with adb, installed with pm install -r, and all temporary files are removed on both sides.') +
+				'</p>' +
+				'<div id="psportal-apk-deliver-status" style="font-size:12px; color:#2b6cb0; min-height:18px;"></div>' +
+				'<button type="button" class="btn cbi-button-action" id="psportal-apk-deliver-btn" style="margin-top:4px;">' +
+					_('Deliver and Install') + '</button>' +
+			'</div>';
+		};
+
 		o = s.option(form.Button, '_check_btn', _('Service Self-Test'),
 			_('Available only after the plugin is enabled and all changes have been applied.'));
 		o.inputtitle = _('Run Self-Test');
@@ -547,7 +679,8 @@ return view.extend({
 			blockWanOpt: blockWanOpt,
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,
-			autoConsoleOpt: autoConsoleOpt
+			autoConsoleOpt: autoConsoleOpt,
+			gateOnReadyOpt: gateOnReadyOpt
 		};
 
 		/* LuCI 24.10 View.handleSaveApply calls ui.changes.apply() without
@@ -615,6 +748,7 @@ return view.extend({
 		return m.render().then(function(node) {
 			renderedNode = node;
 			refreshState();
+			self.refreshPortalStatus(node);
 			node.addEventListener('change', function() {
 				setTimeout(refreshState, 0);
 			});
@@ -623,6 +757,13 @@ return view.extend({
 				uploadBtn.addEventListener('click', function(ev) {
 					ev.preventDefault();
 					return self.handleAssetUpload(node);
+				});
+			}
+			var deliverBtn = node.querySelector('#psportal-apk-deliver-btn');
+			if (deliverBtn) {
+				deliverBtn.addEventListener('click', function(ev) {
+					ev.preventDefault();
+					return self.handleApkDeliver(node);
 				});
 			}
 			return node;

@@ -1,0 +1,202 @@
+#!/bin/sh
+# psportal-status -- determine whether the bound PS Portal is already jailbroken.
+#
+# Produces <state_dir>/portal_state.json atomically so pspp_server.py can gate
+# exploit-page delivery without blocking an HTTP request on ADB I/O, and so
+# LuCI can show an accurate "Portal jailbreak status" badge.
+#
+# Levels:
+#   0 = Portal not connected / plugin disabled
+#   1 = Portal connected (DHCP/UCI IP known), no root evidence
+#   2 = Temporary-root chain succeeded this boot (raw.verdict SHELL_OK or /rb exfil)
+#   3 = Ready now: ADB 5555 authorised + required APK(s) + HOME role +
+#       (when console is enabled) PortalHotkeyService accessibility
+#
+# A full Portal power cycle drops TCP/5555 and temporary root, so readiness is
+# intentionally live rather than persisted: after a reboot the Portal gets the
+# exploit page again and needs one Jailbreak tap to restore ADB/root.
+#
+# Usage:
+#   psportal-status --once    # evaluate once, write state file (default)
+#   psportal-status --watch   # procd long-running mode, evaluate every 6s
+#   psportal-status --json    # evaluate once and print JSON to stdout
+
+CONF="psportal"
+SHARE="/usr/share/psportal"
+DEFAULT_STATE="/tmp/psportal"
+
+log() {
+	logger -t "psportal-status" "$*"
+}
+
+uci_get() {
+	uci -q get "$1" 2>/dev/null || :
+}
+
+state_dir=$(uci_get "${CONF}.global.state_dir")
+[ -n "$state_dir" ] || state_dir="$DEFAULT_STATE"
+ACCESS_LOG="$state_dir/access.log"
+EXFIL_FILE="$state_dir/exfil_rb.bin"
+STATE_FILE="$state_dir/portal_state.json"
+
+adb_key=$(uci_get "${CONF}.global.adb_key")
+[ -n "$adb_key" ] || adb_key="$SHARE/adbkey"
+console_apk=$(uci_get "${CONF}.global.console_apk")
+[ -n "$console_apk" ] || console_apk="$SHARE/psportal-console.apk"
+
+mkdir -p "$state_dir/adbhome/.android" 2>/dev/null || :
+if [ -f "$adb_key" ] && [ -f "${adb_key}.pub" ]; then
+	[ -L "$state_dir/adbhome/.android/adbkey" ] || \
+		ln -s "$adb_key" "$state_dir/adbhome/.android/adbkey" 2>/dev/null || :
+	[ -L "$state_dir/adbhome/.android/adbkey.pub" ] || \
+		ln -s "${adb_key}.pub" "$state_dir/adbhome/.android/adbkey.pub" 2>/dev/null || :
+fi
+export HOME="$state_dir/adbhome"
+export ADB_VENDOR_KEYS="$SHARE"
+
+port_open() {
+	python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" >/dev/null 2>&1
+}
+
+evaluate() {
+	local enabled mac fixed ip lease iplog exfil want_console
+	local launcher_pkg console_pkg
+	local root_ok=0 adb_ready=0 launcher=0 console=0 home_role=0 accessibility=0 adb_wifi=0
+	local ready=0 level=0 probe_out
+
+	enabled=$(uci_get "${CONF}.global.enabled")
+	mac=$(uci_get "${CONF}.global.portal_mac" | tr 'a-f-' 'A-F:' | tr -d ' ')
+	fixed=$(uci_get "${CONF}.global.portal_ip")
+	want_console=$(uci_get "${CONF}.global.auto_install_console")
+	[ -n "$want_console" ] || want_console="1"
+	launcher_pkg=$(uci_get "${CONF}.global.launcher_component")
+	launcher_pkg=${launcher_pkg%%/*}
+	[ -n "$launcher_pkg" ] || launcher_pkg="dev.vulcanlauncher"
+	console_pkg=$(uci_get "${CONF}.global.console_package")
+	[ -n "$console_pkg" ] || console_pkg="cn.axi.psportal"
+
+	if [ "$enabled" != "1" ]; then
+		level=0
+	else
+		ip="$fixed"
+		if [ -z "$ip" ] && [ -n "$mac" ] && [ -f /tmp/dhcp.leases ]; then
+			lease=$(awk -v m="$mac" 'tolower($2) == tolower(m) { print $3; exit }' /tmp/dhcp.leases 2>/dev/null)
+			[ -n "$lease" ] && ip="$lease"
+		fi
+
+		if [ -n "$ip" ]; then
+			level=1
+			if [ -f "$ACCESS_LOG" ]; then
+				iplog=$(grep -F " $ip " "$ACCESS_LOG" 2>/dev/null || :)
+				# Single awk pass consumes the whole stream (grep -q closes early
+				# and makes ash log "write error: Broken pipe" every 6 seconds).
+				set -- $(printf '%s\n' "$iplog" | awk '
+/t=raw\.verdict.*SHELL_OK/ { v = 1 }
+/POST [^ ]*\/rb/ { rb = 1 }
+END { print v + 0, rb + 0 }
+')
+				if [ "$1" = "1" ]; then
+					root_ok=1
+				elif [ "$2" = "1" ] && [ -f "$EXFIL_FILE" ]; then
+					set -- $(awk '
+/Success/ { s = 1 }
+/PMRC=0/ { p = 1 }
+END { print s + 0, p + 0 }
+' "$EXFIL_FILE" 2>/dev/null)
+					if [ "$1" = "1" ] && [ "$2" = "1" ]; then
+						root_ok=1
+					fi
+				fi
+			fi
+			[ "$root_ok" = "1" ] && level=2
+
+			if [ "$root_ok" = "1" ] && command -v adb >/dev/null 2>&1 && port_open "$ip" 5555; then
+				adb connect "${ip}:5555" >/dev/null 2>&1 || :
+				devs=$(adb devices 2>/dev/null || :)
+				connected=$(printf '%s\n' "$devs" | awk -v d="${ip}:5555" '
+$1 == d && $2 == "device" { c = 1 }
+END { print c + 0 }
+')
+				if [ "$connected" = "1" ]; then
+					adb_ready=1
+					probe_out=$(timeout 12 adb -s "${ip}:5555" shell '
+pm list packages
+dumpsys role | grep -A1 "android.app.role.HOME" | grep holders
+settings get secure enabled_accessibility_services
+settings get global adb_wifi_enabled' 2>/dev/null || :)
+					probe_out=$(printf '%s\n' "$probe_out" | tr -d '\r')
+					set -- $(printf '%s\n' "$probe_out" | awk -v lp="package:$launcher_pkg" \
+-v cp="package:$console_pkg" -v hp="holders=$launcher_pkg" '
+index($0, lp) == 1 { l = 1 }
+index($0, cp) == 1 { c = 1 }
+index($0, hp) { h = 1 }
+/PortalHotkeyService/ { a = 1 }
+{ last = $0 }
+END { print l + 0, c + 0, h + 0, a + 0, (last == "1" ? 1 : 0) }
+')
+					launcher=$1; console=$2; home_role=$3; accessibility=$4; adb_wifi=$5
+				fi
+			fi
+
+			# Live readiness: after a Portal power cycle TCP/5555 and root are
+			# gone, so ready naturally becomes 0 and the exploit page returns.
+			if [ "$adb_ready" = "1" ] && [ "$launcher" = "1" ] && [ "$home_role" = "1" ]; then
+				if [ "$want_console" != "1" ] || [ ! -f "$console_apk" ]; then
+					ready=1
+				elif [ "$console" = "1" ] && [ "$accessibility" = "1" ]; then
+					ready=1
+				fi
+			fi
+			[ "$ready" = "1" ] && level=3
+		fi
+	fi
+
+	P_IP="$ip" P_MAC="$mac" P_LEVEL="$level" P_READY="$ready" \
+	P_ROOT_OK="$root_ok" P_ADB_READY="$adb_ready" P_LAUNCHER="$launcher" \
+	P_CONSOLE="$console" P_HOME_ROLE="$home_role" P_ACCESSIBILITY="$accessibility" \
+	P_ADB_WIFI="$adb_wifi" P_FILE="$STATE_FILE" \
+	python3 -c '
+import json, os, time
+d = {
+    "ip": os.environ.get("P_IP", ""),
+    "mac": os.environ.get("P_MAC", ""),
+    "level": int(os.environ.get("P_LEVEL", "0")),
+    "ready": os.environ.get("P_READY") == "1",
+    "root_ok": os.environ.get("P_ROOT_OK") == "1",
+    "adb_ready": os.environ.get("P_ADB_READY") == "1",
+    "launcher": os.environ.get("P_LAUNCHER") == "1",
+    "console": os.environ.get("P_CONSOLE") == "1",
+    "home_role": os.environ.get("P_HOME_ROLE") == "1",
+    "accessibility": os.environ.get("P_ACCESSIBILITY") == "1",
+    "adb_wifi": os.environ.get("P_ADB_WIFI") == "1",
+    "ts": int(time.time()),
+}
+p = os.environ["P_FILE"]
+tmp = "%s.tmp.%d" % (p, os.getpid())
+with open(tmp, "w") as f:
+    json.dump(d, f, separators=(",", ":"))
+os.replace(tmp, p)
+if os.environ.get("P_PRINT") == "1":
+    print(json.dumps(d, ensure_ascii=False))
+'
+}
+
+MODE="${1:---once}"
+case "$MODE" in
+	--json)
+		P_PRINT=1; export P_PRINT; evaluate
+		;;
+	--once)
+		evaluate
+		;;
+	--watch)
+		while :; do
+			evaluate
+			sleep 6
+		done
+		;;
+	*)
+		echo "usage: $0 [--once|--watch|--json]" >&2
+		exit 1
+		;;
+esac

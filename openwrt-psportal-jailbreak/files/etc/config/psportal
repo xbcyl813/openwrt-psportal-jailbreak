@@ -30,3 +30,8 @@ config global 'global'
 	option console_activity 'cn.axi.psportal/.PortalLauncherActivity'
 	option auto_install_console '1'
 	option adb_key '/usr/share/psportal/adbkey'
+	# gate_on_ready=1: when psportal-status reports live jailbreak readiness in
+	# the current Portal boot cycle, serve a local ready page instead of the
+	# exploit page. A Portal reboot drops ADB 5555 and automatically re-enables
+	# the exploit page so the chain can be run again.
+	option gate_on_ready '1'

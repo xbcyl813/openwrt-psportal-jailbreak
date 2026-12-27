@@ -1,0 +1,118 @@
+#!/bin/sh
+# Router-side keeper for the device-side DualSense Share (BTN_SELECT) listener.
+#
+# PS Portal performs a framework-level "soft reboot" (Sony splash -> sign-in
+# screen) some seconds after a jailbreak. That kills every shell process on the
+# Portal (including /data/local/tmp/portal-sharekey.sh), while adbd TCP:5555,
+# HOME role and Console accessibility survive, so psportal-status still reports
+# level=3 ready=true and psportal-postroot is never triggered again.
+#
+# This watchdog runs on the router, reads the live readiness state and
+# re-deploys/starts the Share listener whenever it disappears.
+
+export HOME=/tmp/psportal/adbhome
+export ADB_VENDOR_KEYS=/usr/share/psportal
+
+STATE=/tmp/psportal/portal_state.json
+SHARE=/usr/share/psportal/portal-sharekey.sh
+LOG=/tmp/psportal/sharekey_guard.log
+INTERVAL=10
+GATE_MAX_AGE=30
+
+log() {
+	local msg="[$(date '+%H:%M:%S')] $*"
+	echo "$msg" >> "$LOG"
+	echo "$msg"
+}
+
+adb_cmd() {
+	local dev="$1"
+	shift
+	adb -s "$dev" "$@" 2>/dev/null
+}
+
+pid_of() {
+	local dev="$1"
+	adb_cmd "$dev" shell cat /data/local/tmp/portal-sharekey.pid 2>/dev/null |
+		tr -d '\r' | awk '/^[0-9]+$/{print; exit}'
+}
+
+daemon_alive() {
+	local dev="$1" pid res
+	pid=$(pid_of "$dev")
+	[ -n "$pid" ] || return 1
+	# adb shell does not reliably forward the remote exit code; echo a token.
+	# The listener shell stays alive while waiting for the controller to
+	# reconnect (no getevent child yet), so only check the pid here.
+	res=$(adb_cmd "$dev" shell "kill -0 $pid 2>/dev/null && echo ALIVE" 2>/dev/null)
+	[ "$res" = "ALIVE" ]
+}
+
+restart_daemon() {
+	local ip="$1" dev="${1}:5555" holder old new gpid i=0 ok=0
+	[ -s "$SHARE" ] || return 1
+	holder="/tmp/psportal/sharekey_guard.holder.${ip}"
+	if [ -f "$holder" ]; then
+		kill "$(cat "$holder" 2>/dev/null)" 2>/dev/null || :
+		rm -f "$holder"
+	fi
+	old=$(pid_of "$dev")
+	[ -n "$old" ] && adb_cmd "$dev" shell "kill -9 $old" >/dev/null
+	adb_cmd "$dev" shell ps -A 2>/dev/null | awk '/getevent/{print $2}' |
+		while read -r gpid; do
+			[ -n "$gpid" ] && adb_cmd "$dev" shell "kill -9 $gpid" >/dev/null
+		done
+	adb_cmd "$dev" shell rm -f /data/local/tmp/portal-sharekey.pid /data/local/tmp/portal-sharekey.log >/dev/null
+	if ! adb -s "$dev" push "$SHARE" /data/local/tmp/portal-sharekey.sh >/dev/null 2>&1; then
+		log "WARNING: sharekey guardian push failed on $ip"
+		return 1
+	fi
+	adb_cmd "$dev" shell chmod 755 /data/local/tmp/portal-sharekey.sh >/dev/null
+	# Keep the adb channel open in the background (same proven scheme as
+	# psportal-postroot): killing adb makes adbd reap the detached child,
+	# while setsid -d alone cannot survive without a live session.
+	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/portal-sharekey.sh </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
+	echo $! > "$holder"
+	while [ "$i" -lt 6 ]; do
+		sleep 1
+		i=$((i + 1))
+		new=$(pid_of "$dev")
+		if [ -n "$new" ] && daemon_alive "$dev"; then
+			ok=1
+			break
+		fi
+	done
+	if [ "$ok" = "1" ]; then
+		log "Share-key guardian restarted listener on $ip (pid=$new, was=${old:-none})"
+		return 0
+	fi
+	# Clean up a failed holder so the next retry starts from a clean slate.
+	kill "$(cat "$holder" 2>/dev/null)" 2>/dev/null || :
+	rm -f "$holder"
+	log "WARNING: sharekey guardian did not confirm listener on $ip"
+	return 1
+}
+
+while :; do
+	if [ -s "$STATE" ] && [ -s "$SHARE" ]; then
+		now=$(date +%s)
+		ts=$(sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STATE" | head -n1)
+		# psportal-status writes ts; avoid busybox stat (absent on some builds).
+		if [ -n "$ts" ] && [ "$((now - ts))" -le "$GATE_MAX_AGE" ] && [ "$((now - ts))" -ge -5 ]; then
+			ip=$(sed -n 's/.*"ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE" | head -n1)
+			ready=$(sed -n 's/.*"ready"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' "$STATE" | head -n1)
+			if [ "$ready" = "true" ] && [ -n "$ip" ]; then
+				dev="${ip}:5555"
+				if adb connect "$dev" >/dev/null 2>&1 &&
+					adb_cmd "$dev" shell true >/dev/null; then
+					if ! daemon_alive "$dev"; then
+						if ! restart_daemon "$ip"; then
+							sleep 30
+						fi
+					fi
+				fi
+			fi
+		fi
+	fi
+	sleep "$INTERVAL"
+done

@@ -217,7 +217,7 @@ if pub.is_file():
 www_files = [f"{chain}/{n}" for chain in ("www", "www-fw73")
              for n in ("index.html", "root_adb.js", "root_adb_payload.js",
                        "root_ui.js", "v8prim.js")]
-manifest = ["info.json.jwt", "leaf_key.pem", "pspp_server.py", "server.pem"] + www_files
+manifest = ["info.json.jwt", "info.json.jwt.fw73", "leaf_key.pem", "pspp_server.py", "server.pem"] + www_files
 lines = [f"{hashlib.sha256((d / n).read_bytes()).hexdigest()}  {n}"
          for n in manifest if (d / n).is_file()]
 (d / "manifest.sha256").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""uhttpd CGI endpoint for same-origin LuCI -> Portal APK delivery.
+
+Reads the raw APK from CGI stdin (CONTENT_LENGTH bytes), streams it through
+/usr/bin/psportal-deliver-apk (tmpfs staging only, deleted immediately), and
+returns a JSON result. Being served from /cgi-bin on the same LuCI origin, it
+works over both HTTP and HTTPS without CORS or mixed-content restrictions.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+STATE_FILE = "/tmp/psportal/portal_state.json"
+DELIVER = "/usr/bin/psportal-deliver-apk"
+LOG_FILE = "/tmp/psportal/deliver_cgi.log"
+GATE_MAX_AGE = 30
+MAX_SIZE = 200 * 1024 * 1024
+CHUNK = 65536
+
+
+def log(msg: str) -> None:
+    try:
+        with open(LOG_FILE, "a") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except OSError:
+        pass
+
+
+def reply(code: int, obj: dict) -> None:
+    log(f"HTTP {code} {json.dumps(obj, ensure_ascii=False)[:600]}")
+    sys.stdout.write(
+        f"Status: {code} {'OK' if code < 400 else 'Error'}\r\n"
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "Cache-Control: no-store, max-age=0\r\n\r\n"
+        + json.dumps(obj, ensure_ascii=False)
+    )
+    sys.stdout.flush()
+
+
+def ready_portal_ip() -> str | None:
+    try:
+        if time.time() - os.path.getmtime(STATE_FILE) > GATE_MAX_AGE:
+            return None
+        with open(STATE_FILE, "r") as f:
+            st = json.load(f)
+        if not st.get("ready"):
+            return None
+        ip = st.get("ip")
+        return ip if isinstance(ip, str) and re.fullmatch(r"[0-9.]+", ip) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def main() -> None:
+    try:
+        size = int(os.environ.get("CONTENT_LENGTH", "0"))
+    except ValueError:
+        size = 0
+    log(f"POST len={size} remote={os.environ.get('REMOTE_ADDR', '?')} uri={os.environ.get('REQUEST_URI', '?')}")
+    if size <= 4 or size > MAX_SIZE:
+        reply(400, {"ok": False, "error": "invalid APK size"})
+        return
+
+    ip = ready_portal_ip()
+    if not ip:
+        reply(503, {"ok": False, "error": "Portal not ready; jailbreak first"})
+        return
+    log(f"gate ready portal={ip}")
+
+    magic = sys.stdin.buffer.read(4)
+    if magic != b"PK\x03\x04":
+        reply(400, {"ok": False, "error": "not an APK/ZIP file"})
+        return
+
+    proc = subprocess.Popen(
+        [DELIVER, "--ip", ip, "--size", str(size)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    remaining = size - 4
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(magic)
+        while remaining > 0:
+            chunk = sys.stdin.buffer.read(min(CHUNK, remaining))
+            if not chunk:
+                break
+            proc.stdin.write(chunk)
+            remaining -= len(chunk)
+        if remaining != 0:
+            raise IOError(f"truncated upload: {remaining} bytes missing")
+        proc.stdin.close()
+        proc.stdin = None
+        out, err = proc.communicate(timeout=240)
+    except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as e:
+        proc.kill()
+        proc.communicate()
+        reply(502, {"ok": False, "error": f"delivery stream failed: {e}"})
+        return
+
+    try:
+        body = json.loads(out.decode("utf-8"))
+    except ValueError:
+        body = {"ok": False, "error": (err or out).decode("utf-8", "replace")[-600:]}
+    reply(200 if body.get("ok") else 502, body)
+
+
+if __name__ == "__main__":
+    main()

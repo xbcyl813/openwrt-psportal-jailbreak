@@ -20,6 +20,7 @@ from pathlib import Path
 FILES = [
     "pspp_server.py",
     "info.json.jwt",
+    "info.json.jwt.fw73",
     "server.pem",
     "leaf_key.pem",
     "adbkey",
@@ -40,6 +41,7 @@ WWW = [
 CHAINS = ("www", "www-fw73")
 MANIFEST_FILES = [
     "info.json.jwt",
+    "info.json.jwt.fw73",
     "leaf_key.pem",
     "pspp_server.py",
     "server.pem",
