@@ -1,0 +1,149 @@
+name: Build openwrt-psportal-jailbreak (24.10.5 ipk / 25.12.7 apk)
+
+# Modeled on xbcyl813/openwrt-nx2-zeldanotes/.github/workflows/build.yml:
+# build only on published releases (plus manual dispatch for existing tags),
+# matrix per firmware version, SDK cache, and one ZIP per platform.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing Release tag to attach ZIPs to (e.g. v0.1.0); leave empty to build only'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: Packages (${{ matrix.sdk_ver }} / ${{ matrix.format }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk_ver: "24.10.5"
+            format: "ipk"
+          - sdk_ver: "25.12.7"
+            format: "apk"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd gawk zip unzip python3 make gcc flex bison libncurses-dev libssl-dev
+
+      - name: Check dependency coverage and public-source safety
+        run: python3 scripts/check-psportal-ci.py deps
+
+      - name: Cache OpenWrt SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: sdk
+          key: openwrt-psportal-sdk-${{ matrix.sdk_ver }}-v1
+
+      - name: Download and setup OpenWrt SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        env:
+          SDK_DIR: ${{ github.workspace }}/sdk
+          SDK_VER: ${{ matrix.sdk_ver }}
+        run: |
+          set -euo pipefail
+          BASE="https://downloads.openwrt.org/releases/${SDK_VER}/targets/x86/64"
+          FILE=$(curl -sL "$BASE/" | grep -oE "openwrt-sdk-${SDK_VER}-x86-64_gcc-[^\"']+\.tar\.(xz|zst)" | head -n1)
+          test -n "$FILE"
+          curl -fsSL "$BASE/$FILE" -o "$FILE"
+          mkdir -p "$SDK_DIR"
+          tar -xf "$FILE" --strip-components=1 -C "$SDK_DIR"
+          rm -f "$FILE"
+          (cd "$SDK_DIR" && ./scripts/feeds update -a && ./scripts/feeds install -a)
+
+      - name: Prepare public assets (no private keys or launcher APKs)
+        run: |
+          python3 scripts/prepare-package.py
+          python3 scripts/build-lmo.py
+
+      - name: Build packages
+        env:
+          SDK_ROOT: ${{ github.workspace }}/sdk
+          PKG_ROOT: ${{ github.workspace }}
+          OUT_DIR: ${{ github.workspace }}/out
+        run: bash scripts/build-sdk.sh "${{ matrix.sdk_ver }}"
+
+      - name: Assemble platform ZIP with dependency auto-heal
+        env:
+          SDK_VER: ${{ matrix.sdk_ver }}
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -euo pipefail
+          ZIP="openwrt-psportal-jailbreak-${SDK_VER}-${FORMAT}.zip"
+          mkdir -p dist
+          find out -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) -exec cp {} dist/ \;
+          cp preinstall/psportal-deps dist/psportal-deps
+          cp scripts/install-psportal-release.sh dist/install.sh
+          chmod 755 dist/psportal-deps dist/install.sh
+          (cd dist && sha256sum *.ipk *.apk > SHA256SUMS)
+          cat > dist/INSTALL.txt <<EOF
+openwrt-psportal-jailbreak public release (OpenWrt ${SDK_VER} / ${FORMAT})
+===================================================================
+
+This ZIP contains ONLY public-source build artifacts. It deliberately excludes
+private keys (adbkey, leaf_key.pem), launcher APKs and prebuilt private assets.
+
+Install on the router (as root):
+  1. sh install.sh
+     Automatically checks all dependencies (python3, python3-openssl, uci,
+     dnsmasq, uhttpd, firewall4/firewall, adb, ...) via psportal-deps and
+     installs any missing ones BEFORE installing the packages in this ZIP.
+     Use 'sh install.sh --check' to inspect dependencies without installing.
+  2. Supply private assets (see below), then run /usr/bin/psportal-setup.
+
+Private assets are NOT included in this public release:
+  - files/usr/share/psportal/adbkey       (paired with bundled adbkey.pub)
+  - files/usr/share/psportal/leaf_key.pem (matches bundled server.pem)
+  - files/usr/share/psportal/vulcan-launcher.apk
+  - files/usr/share/psportal/psportal-console.apk (optional)
+Stage them with: /usr/bin/psportal-assets --dir DIR
+Then inject the matching ADB public key into both exploit payloads and run
+/usr/bin/psportal-check for a 29-item self-test.
+
+Network topology: Ethernet soft-router + external AP, no WiFi/SSID; only the
+PS Portal's DNS/NTP is isolated and its WAN access is blocked by MAC.
+Portal reboot drops the temporary root; re-run the update-details jailbreak.
+EOF
+          (cd dist && zip -q -9 "$GITHUB_WORKSPACE/$ZIP" *)
+          python3 scripts/check-psportal-ci.py zip "$GITHUB_WORKSPACE/$ZIP" "${FORMAT}"
+          unzip -l "$GITHUB_WORKSPACE/$ZIP"
+          echo "ZIP_PATH=$ZIP" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.format }}-${{ matrix.sdk_ver }}
+          path: ${{ env.ZIP_PATH }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release assets
+    if: github.event_name == 'release' || github.event.inputs.release_tag != ''
+    needs: [packages]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      # Release notes are written by the maintainer; never overwrite them.
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
+          files: |
+            dist/packages-ipk-24.10.5/openwrt-psportal-jailbreak-24.10.5-ipk.zip
+            dist/packages-apk-25.12.7/openwrt-psportal-jailbreak-25.12.7-apk.zip
+          generate_release_notes: false

@@ -175,7 +175,7 @@ echo "package manager: $MANAGER"
 
 # Dependency sources: Makefile DEPENDS, psportal-setup/check/init runtime commands.
 check_group "core (required)" \
-	python3 uci
+	python3 uci luci-base
 
 check_any "python3 ssl module (required for trusted HTTPS)" \
 	python3-openssl python3-openssl py3-openssl
