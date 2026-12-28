@@ -300,6 +300,54 @@ return view.extend({
 		return run();
 	},
 
+	confirmCertRenew: function() {
+		return new Promise(function(resolve, reject) {
+			ui.showModal(_('Confirm manual TLS certificate renewal'), [
+				E('p', { 'style': 'font-weight:bold; font-size:14px; line-height:1.6;' },
+					_('This will mint a new 365-day eMudhra-signed TLS leaf on the router, replacing server.pem and leaf_key.pem, refreshing manifest.sha256 and briefly restarting the jailbreak service.')),
+				E('p', { 'style': 'line-height:1.6;' },
+					_('The previous pair is backed up under /etc/psportal/cert-backup and restored automatically if any verification fails. Requires the signing chain to be installed first.')),
+				E('div', { 'class': 'right', 'style': 'margin-top:15px;' }, [
+					E('button', { 'class': 'btn cbi-button-neutral', 'click': function() { ui.hideModal(); reject(new Error(_('Cancelled'))); } }, _('Cancel')),
+					E('button', {
+						'class': 'btn cbi-button-action important',
+						'click': function() { ui.hideModal(); resolve(); }
+					}, _('Confirm and Renew'))
+				])
+			]);
+		});
+	},
+
+	handleCertAction: function(argsStr, opts) {
+		var self = this;
+		if (opts && this.hasUnsavedConfig(opts)) {
+			ui.addNotification(null, E('p', _('Unsaved changes detected. Please click Save & Apply first.')), 'warning');
+			return;
+		}
+		var args = argsStr.split(' ');
+		var run = function() {
+			ui.showModal(_('Running certificate helper...'), [
+				E('p', { 'class': 'spinning' }, _('Calling psportal-cert %s...').format(argsStr))
+			]);
+			return fs.exec('/usr/bin/psportal-cert', args).then(function(res) {
+				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+				ui.hideModal();
+				self.showResultModal(_('TLS Certificate'), out, res && res.code !== 0);
+			}).catch(function(err) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', _('Certificate helper execution failed: ') + (err.message || err)), 'error');
+			});
+		};
+		if (argsStr.indexOf('--renew') >= 0) {
+			return this.confirmCertRenew().then(run).catch(function(err) {
+				if (err && err.message !== _('Cancelled')) {
+					ui.addNotification(null, E('p', err.message || String(err)), 'error');
+				}
+			});
+		}
+		return run();
+	},
+
 	showStagedTaskModal: function(mode, out) {
 		var self = this;
 		var title = (mode === '--apply')
@@ -572,6 +620,7 @@ return view.extend({
 		s.tab('general', _('General Settings'));
 		s.tab('network', _('Detailed Blocking Rules'));
 		s.tab('region', _('Region Code (Optional)'));
+		s.tab('cert', _('TLS Certificate Renewal'));
 		s.selected_tab = 'general';
 
 		o = s.taboption('general', form.DummyValue, '_status', _('Environment Status'));
@@ -924,7 +973,39 @@ return view.extend({
 				'</div>';
 		};
 
+		o = s.taboption('cert', form.Flag, 'cert_auto_renew', _('Automatic TLS Leaf Renewal'),
+			_('When enabled, psportal-cert --watch checks every 6 hours and automatically regenerates the 365-day eMudhra-signed leaf once the remaining validity reaches the threshold below. Requires the signing chain to be installed once via "Install Signing Chain".'));
+		o.default = '1';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'cert_auto_renew');
+			return (v === null || v === undefined || v === '') ? '1' : v;
+		};
+		var certAutoRenewOpt = o;
+
+		o = s.taboption('cert', form.Value, 'cert_renew_days', _('Auto-Renew Threshold (Days)'),
+			_('Renew automatically when the TLS leaf has this many days or fewer remaining. Keep at least 7 days to allow for clock skew.'));
+		o.datatype = 'range(1,180)';
+		o.default = '30';
+		o.rmempty = false;
+		var certRenewDaysOpt = o;
+
+		o = s.taboption('cert', form.DummyValue, '_cert_actions', _('Local Certificate Tools'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div style="padding:8px 12px; background:#eef6ff; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6; margin-bottom:10px;">' +
+				_('The TLS leaf is locally signed by the publicly disclosed eMudhra intermediate from mitmproxy v12.3.1 (SHA-256 pinned). That chain must be fetched and cached on the router once ("Install Signing Chain"); afterwards both automatic and manual renewal work fully offline. Renewal backs up the existing pair, mints a new 365-day P-256 leaf with the same 9 SANs, verifies key pairing and SANs, refreshes manifest.sha256 and restarts the service, with automatic rollback on failure. Never replace the leaf with a self-signed certificate: the PS Portal will reject it.') +
+				'</div>' +
+				'<div style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
+				'<button type="button" class="btn cbi-button-neutral" data-cert-action="--status">' + _('Read Certificate Status') + '</button> ' +
+				'<button type="button" class="btn cbi-button-neutral" data-cert-action="--install-chain">' + _('Install Signing Chain') + '</button> ' +
+				'<button type="button" class="btn cbi-button-action" data-cert-action="--renew --force">' + _('Renew Certificate Now') + '</button>' +
+				'</div>';
+		};
+
 		optRefs = {
+			certAutoRenewOpt: certAutoRenewOpt,
+			certRenewDaysOpt: certRenewDaysOpt,
 			enableOpt: enableOpt,
 			macOpt: macOpt,
 			lanOpt: lanOpt,
@@ -1038,6 +1119,15 @@ return view.extend({
 						return self.handleRegionAction(btn.getAttribute('data-region-action'), optRefs);
 					});
 				})(regionBtns[k]);
+			}
+			var certBtns = node.querySelectorAll('[data-cert-action]');
+			for (var c = 0; c < certBtns.length; c++) {
+				(function(btn) {
+					btn.addEventListener('click', function(ev) {
+						ev.preventDefault();
+						return self.handleCertAction(btn.getAttribute('data-cert-action'), optRefs);
+					});
+				})(certBtns[c]);
 			}
 			return node;
 		});

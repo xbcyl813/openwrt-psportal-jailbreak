@@ -14,6 +14,8 @@
 				"/usr/bin/psportal-status *": [ "exec" ],
 				"/usr/bin/psportal-region": [ "exec" ],
 				"/usr/bin/psportal-region *": [ "exec" ],
+				"/usr/bin/psportal-cert": [ "exec" ],
+				"/usr/bin/psportal-cert *": [ "exec" ],
 				"/usr/bin/psportal-assets": [ "exec" ],
 				"/usr/bin/psportal-assets *": [ "exec" ],
 				"/usr/share/psportal/adbkey": [ "stat" ],

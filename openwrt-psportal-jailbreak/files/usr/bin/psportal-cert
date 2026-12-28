@@ -1,0 +1,476 @@
+#!/usr/bin/python3
+"""psportal-cert -- local TLS leaf renewal for openwrt-psportal-jailbreak.
+
+The PS Portal trusts emSign Root TLS CA - G3. The publicly disclosed eMudhra
+intermediate from mitmproxy v12.3.1 (SHA-256 verified) chains up to it and
+includes its CA private key, so a new 365-day P-256 leaf can be minted locally
+on the router without any PC, without Sony and without a self-signed root.
+
+Usage:
+  psportal-cert --status                     # read-only status
+  psportal-cert --install-chain [--chain F]  # fetch/verify/cache signing chain
+  psportal-cert --renew [--force] [--days N] # manual renewal (with rollback)
+  psportal-cert --auto                       # offline auto-renew if < threshold
+  psportal-cert --watch                      # procd daemon: check every 6h
+
+UCI (/etc/config/psportal, section global):
+  cert_auto_renew  '1'   (0 disables --auto / --watch)
+  cert_renew_days  '30'  (renew when remaining days <= this)
+  cert_chain       '/etc/psportal/certs/emudhra_chain.pem'
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+CONF = "psportal"
+DEFAULT_CERT = "/usr/share/psportal/server.pem"
+DEFAULT_KEY = "/usr/share/psportal/leaf_key.pem"
+DEFAULT_CHAIN = "/etc/psportal/certs/emudhra_chain.pem"
+BACKUP_DIR = "/etc/psportal/cert-backup"
+ASSET_DIR = "/usr/share/psportal"
+
+MITMPROXY_CERTS_URL = (
+    "https://raw.githubusercontent.com/mitmproxy/mitmproxy/v12.3.1/mitmproxy/certs.py"
+)
+EMUDHRA_CHAIN_SHA256 = (
+    "69df0127f5d8e36756b4edd1a0ebca2a85a40eda94f43ac340841c475c7dce9d"
+)
+INTERMEDIATE_SUBJECT = "EM OV TLS CA - G3C"
+
+VALIDITY_DAYS = 365
+BACKDATE_DAYS = 2
+MAX_LEAF_DAYS = 397  # CA/B Forum 398-day cap; Chromium 109 rejects longer
+CORE_SANS = (
+    "dwc.dl.playstation.net",
+    "www.playstation.com",
+    "telemetry-web.api.playstation.com",
+    "ca.account.sony.com",
+)
+FALLBACK_SANS = (
+    "dwc.dl.playstation.net",
+    "www.playstation.com",
+    "telemetry-web.api.playstation.com",
+    "ca.account.sony.com",
+    "connectivitycheck.gstatic.com",
+    "www.google.com",
+    "play.googleapis.com",
+    "connect.rom.miui.com",
+    "connectivitycheck.platform.hicloud.com",
+)
+
+MANIFEST_FILES = [
+    "info.json.jwt",
+    "info.json.jwt.fw73",
+    "leaf_key.pem",
+    "pspp_server.py",
+    "server.pem",
+] + [
+    f"{chain}/{name}"
+    for chain in ("www", "www-fw73")
+    for name in ("index.html", "v8prim.js", "root_adb_payload.js",
+                 "root_adb.js", "root_ui.js")
+]
+
+
+def uci_get(name: str, default: str = "") -> str:
+    try:
+        p = subprocess.run(["uci", "-q", "get", f"{CONF}.global.{name}"],
+                           capture_output=True, text=True, timeout=10)
+        v = p.stdout.strip()
+        return v if v else default
+    except Exception:
+        return default
+
+
+def uci_bool(name: str, default: bool = True) -> bool:
+    v = uci_get(name)
+    if v in ("1", "true", "on", "yes"):
+        return True
+    if v in ("0", "false", "off", "no"):
+        return False
+    return default
+
+
+def uci_int(name: str, default: int) -> int:
+    try:
+        return int(uci_get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def run(cmd: list[str], stdin: str | None = None) -> str:
+    p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        raise RuntimeError(f"command failed ({' '.join(cmd[:3])}): {p.stderr.strip()}")
+    return p.stdout
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_enddate(raw: str) -> dt.datetime:
+    # notAfter=Dec 24 16:34:08 2027 GMT
+    s = raw.strip().split("=", 1)[-1].strip()
+    return dt.datetime.strptime(s, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=dt.timezone.utc)
+
+
+def cert_info(cert_path: Path) -> dict:
+    out = run(["openssl", "x509", "-in", str(cert_path), "-noout",
+               "-subject", "-dates", "-ext", "subjectAltName"])
+    subject = dates = sans = ""
+    for line in out.splitlines():
+        if line.startswith("subject="):
+            subject = line.split("=", 1)[1].strip()
+        elif line.startswith("notBefore="):
+            dates = line.split("=", 1)[1].strip()
+        elif line.startswith("notAfter="):
+            dates += " / " + line.split("=", 1)[1].strip()
+        elif "DNS:" in line:
+            sans += " " + line.strip()
+    end_raw = [l for l in out.splitlines() if l.startswith("notAfter=")][0]
+    end = parse_enddate(end_raw)
+    days = (end - dt.datetime.now(dt.timezone.utc)).days
+    return {
+        "subject": subject,
+        "dates": dates,
+        "end": end,
+        "days": days,
+        "sans": tuple(re.findall(r"DNS:([^,\s]+)", sans)),
+    }
+
+
+def chain_sha256(path: Path) -> str | None:
+    return sha256_bytes(path.read_bytes()) if path.is_file() else None
+
+
+def check_tls_pair(cert_path: Path, key_path: Path) -> None:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cert_path), str(key_path))
+
+
+def split_pem(data: str) -> tuple[str, list[str]]:
+    key = re.search(r"-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----",
+                    data, re.S)
+    certs = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+                       data, re.S)
+    if not key:
+        raise RuntimeError("no PRIVATE KEY block found in chain PEM")
+    if len(certs) < 3:
+        raise RuntimeError(f"expected >=3 certificates in chain PEM, got {len(certs)}")
+    return key.group(0), certs
+
+
+def fetch_chain_pem() -> str:
+    src = urllib.request.urlopen(MITMPROXY_CERTS_URL, timeout=30).read().decode("utf-8")
+    m = re.search(r"EMUDHRA_CHAIN_PEM[^\"']*[\"']{3}(.*?)[\"']{3}", src, re.S)
+    if not m:
+        raise RuntimeError("could not locate EMUDHRA_CHAIN_PEM in mitmproxy/certs.py")
+    pem = m.group(1).strip() + "\n"
+    got = sha256_bytes(pem.encode("utf-8"))
+    if got != EMUDHRA_CHAIN_SHA256:
+        raise RuntimeError(f"chain sha256 mismatch: want {EMUDHRA_CHAIN_SHA256}, got {got}")
+    return pem
+
+
+def validate_chain_pem(pem: str) -> tuple[str, str, str]:
+    got = sha256_bytes(pem.encode("utf-8"))
+    if got != EMUDHRA_CHAIN_SHA256:
+        raise RuntimeError(f"chain sha256 mismatch: want {EMUDHRA_CHAIN_SHA256}, got {got}")
+    ca_key, certs = split_pem(pem)
+    with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
+        f.write(certs[0])
+        tmp = Path(f.name)
+    try:
+        subj = run(["openssl", "x509", "-in", str(tmp), "-noout", "-subject"]).strip()
+    finally:
+        tmp.unlink(missing_ok=True)
+    if INTERMEDIATE_SUBJECT not in subj:
+        raise RuntimeError(f"unexpected intermediate certificate: {subj}")
+    # Verify the CA key actually matches the intermediate certificate.
+    with tempfile.TemporaryDirectory() as td:
+        cp, kp = Path(td) / "ca.pem", Path(td) / "ca.key"
+        cp.write_text(certs[0])
+        kp.write_text(ca_key)
+        c_pub = run(["openssl", "x509", "-in", str(cp), "-noout", "-pubkey"]).strip()
+        k_pub = run(["openssl", "pkey", "-in", str(kp), "-pubout"]).strip()
+        if c_pub != k_pub:
+            raise RuntimeError("intermediate CA key does not match certificate")
+    return ca_key, certs[0], certs[1]
+
+
+def atomic_write(path: Path, data: bytes, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def install_chain(chain_path: Path, local_chain: Path | None) -> int:
+    if local_chain is not None:
+        if not local_chain.is_file():
+            raise RuntimeError(f"local chain not found: {local_chain}")
+        pem = local_chain.read_text(encoding="utf-8")
+        print(f"source: local {local_chain}")
+    else:
+        pem = fetch_chain_pem()
+        print(f"source: {MITMPROXY_CERTS_URL}")
+    validate_chain_pem(pem)
+    if chain_path.is_file() and chain_sha256(chain_path) == EMUDHRA_CHAIN_SHA256:
+        print(f"chain already installed and verified: {chain_path}")
+        return 0
+    atomic_write(chain_path, pem.encode("utf-8"), 0o600)
+    print(f"installed signing chain: {chain_path} (0600, sha256 {EMUDHRA_CHAIN_SHA256})")
+    return 0
+
+
+def refresh_manifest() -> None:
+    d = Path(ASSET_DIR)
+    lines = [
+        f"{sha256_bytes((d / name).read_bytes())}  {name}"
+        for name in MANIFEST_FILES if (d / name).is_file()
+    ]
+    atomic_write(d / "manifest.sha256", ("\n".join(lines) + "\n").encode("utf-8"), 0o644)
+    print("refreshed manifest.sha256")
+
+
+def restart_service() -> None:
+    if uci_get("enabled", "0") != "1":
+        print("service disabled; skipping restart")
+        return
+    try:
+        p = subprocess.run(["ubus", "call", "service", "list",
+                            '{"name":"openwrt-psportal-jailbreak"}'],
+                           capture_output=True, text=True, timeout=10)
+        has_instance = '"openwrt-psportal-jailbreak"' in p.stdout
+    except Exception:
+        has_instance = False
+    action = "restart" if has_instance else "start"
+    subprocess.run(["/etc/init.d/openwrt-psportal-jailbreak", action],
+                   capture_output=True, text=True, timeout=30)
+    print(f"service {action}ed")
+
+
+def backup_pair(cert_path: Path, key_path: Path) -> Path:
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    bdir = Path(BACKUP_DIR) / stamp
+    bdir.mkdir(parents=True, exist_ok=True)
+    os.chmod(Path(BACKUP_DIR), 0o700)
+    for src in (cert_path, key_path):
+        if src.is_file():
+            dst = bdir / src.name
+            dst.write_bytes(src.read_bytes())
+            os.chmod(dst, 0o600)
+    return bdir
+
+
+def restore_pair(cert_path: Path, key_path: Path, bdir: Path) -> None:
+    for src, dst in ((bdir / cert_path.name, cert_path), (bdir / key_path.name, key_path)):
+        if src.is_file():
+            atomic_write(dst, src.read_bytes(), 0o644 if dst == cert_path else 0o600)
+    refresh_manifest()
+
+
+def mint_leaf(ca_key: str, intermediate: str, cross_root: str,
+              sans: tuple[str, ...], days: int, cert_path: Path, key_path: Path) -> None:
+    if days > MAX_LEAF_DAYS:
+        raise RuntimeError(f"requested {days}d exceeds Chromium cap {MAX_LEAF_DAYS}d")
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        key_p, csr_p, ext_p = d / "leaf.key", d / "leaf.csr", d / "leaf.ext"
+        ca_p, cakey_p, leaf_p = d / "ca.pem", d / "ca.key", d / "leaf.pem"
+        ca_p.write_text(intermediate)
+        cakey_p.write_text(ca_key)
+        ext_p.write_text(
+            "basicConstraints = CA:FALSE\n"
+            "keyUsage = critical, digitalSignature\n"
+            "extendedKeyUsage = serverAuth\n"
+            "subjectKeyIdentifier = hash\n"
+            "authorityKeyIdentifier = keyid,issuer\n"
+            "subjectAltName = @alt_names\n\n"
+            "[alt_names]\n"
+            + "\n".join(f"DNS.{i + 1} = {h}" for i, h in enumerate(sans)) + "\n"
+        )
+        run(["openssl", "genpkey", "-algorithm", "EC",
+             "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key_p)])
+        run(["openssl", "req", "-new", "-sha256", "-key", str(key_p),
+             "-subj", f"/CN={sans[0]}", "-out", str(csr_p)])
+        serial = f"0x{(secrets.randbits(127) | 1):032x}"
+        now = dt.datetime.now(dt.timezone.utc)
+        nb = now - dt.timedelta(days=BACKDATE_DAYS)
+        na = nb + dt.timedelta(days=days)
+        fmt = "%Y%m%d%H%M%SZ"
+        base = ["openssl", "x509", "-req", "-sha256",
+                "-in", str(csr_p), "-CA", str(ca_p), "-CAkey", str(cakey_p),
+                "-set_serial", serial, "-extfile", str(ext_p), "-out", str(leaf_p)]
+        try:
+            run(base + ["-not_before", nb.strftime(fmt), "-not_after", na.strftime(fmt)])
+        except RuntimeError:
+            # OpenSSL < 3.2 fallback: -days counts from now, still <= cap.
+            run(base + ["-days", str(days)])
+        server_pem = leaf_p.read_text().rstrip() + "\n" + intermediate.rstrip() + "\n" + cross_root.rstrip() + "\n"
+        new_key = key_p.read_text()
+    # Verify before touching live files.
+    with tempfile.TemporaryDirectory() as td:
+        tmp_cert, tmp_key = Path(td) / "server.pem", Path(td) / "leaf_key.pem"
+        tmp_cert.write_text(server_pem)
+        tmp_key.write_text(new_key)
+        check_tls_pair(tmp_cert, tmp_key)
+        info = cert_info(tmp_cert)
+        if not all(s in info["sans"] for s in sans):
+            raise RuntimeError("generated SAN list does not match requested hosts")
+        if not (-BACKDATE_DAYS - 1 <= info["days"] <= days + 1):
+            raise RuntimeError(f"unexpected generated leaf lifetime: {info['days']} days")
+        if server_pem.count("BEGIN CERTIFICATE") < 3:
+            raise RuntimeError("generated server.pem is missing chain certificates")
+    atomic_write(key_path, new_key.encode("utf-8"), 0o600)
+    atomic_write(cert_path, server_pem.encode("utf-8"), 0o644)
+
+
+def renew(chain_path: Path, cert_path: Path, key_path: Path,
+          force: bool, days: int) -> int:
+    if not chain_path.is_file():
+        raise RuntimeError(f"signing chain missing: {chain_path} (run --install-chain first)")
+    ca_key, intermediate, cross_root = validate_chain_pem(chain_path.read_text(encoding="utf-8"))
+    if cert_path.is_file() and key_path.is_file():
+        check_tls_pair(cert_path, key_path)
+        current = cert_info(cert_path)
+        sans = current["sans"] or FALLBACK_SANS
+        if not all(s in sans for s in CORE_SANS):
+            sans = FALLBACK_SANS
+        print(f"current leaf: {current['subject']} expires in {current['days']} days, {len(sans)} SANs")
+        threshold = uci_int("cert_renew_days", 30)
+        if not force and current["days"] > threshold:
+            print(f"no renewal needed (threshold {threshold} days; use --force to renew now)")
+            return 0
+    else:
+        sans = FALLBACK_SANS
+        print("existing cert/key pair absent; minting initial leaf")
+
+    bdir = backup_pair(cert_path, key_path)
+    print(f"backup: {bdir}")
+    try:
+        mint_leaf(ca_key, intermediate, cross_root, sans, days, cert_path, key_path)
+        refresh_manifest()
+        restart_service()
+        new = cert_info(cert_path)
+        print(f"RENEWED: {new['subject']} valid {new['dates']} ({new['days']} days left)")
+        print(f"SANs: {', '.join(new['sans'])}")
+    except Exception as e:
+        print(f"ERROR: renewal failed: {e}; rolling back from {bdir}", file=sys.stderr)
+        restore_pair(cert_path, key_path, bdir)
+        restart_service()
+        print("ROLLBACK COMPLETE")
+        return 1
+    return 0
+
+
+def status(chain_path: Path, cert_path: Path, key_path: Path) -> int:
+    print(f"cert:    {cert_path}")
+    print(f"key:     {key_path}")
+    print(f"chain:   {chain_path}")
+    csum = chain_sha256(chain_path)
+    print(f"chain sha256: {csum or 'MISSING'}" + (" (verified)" if csum == EMUDHRA_CHAIN_SHA256 else " (INVALID)"))
+    print(f"auto_renew: {1 if uci_bool('cert_auto_renew', True) else 0}, threshold: {uci_int('cert_renew_days', 30)} days")
+    if not cert_path.is_file() or not key_path.is_file():
+        print("leaf: MISSING")
+        return 1
+    try:
+        check_tls_pair(cert_path, key_path)
+        print("key pair: OK")
+    except Exception as e:
+        print(f"key pair: MISMATCH ({e})")
+        return 1
+    info = cert_info(cert_path)
+    warn = " [RENEW SOON]" if info["days"] <= uci_int("cert_renew_days", 30) else ""
+    print(f"subject: {info['subject']}")
+    print(f"valid:   {info['dates']} ({info['days']} days left){warn}")
+    print(f"SANs ({len(info['sans'])}): {', '.join(info['sans'])}")
+    return 0
+
+
+def auto_renew(chain_path: Path, cert_path: Path, key_path: Path) -> int:
+    if not uci_bool("cert_auto_renew", True):
+        print("cert_auto_renew=0; skipping")
+        return 0
+    if not chain_path.is_file() or chain_sha256(chain_path) != EMUDHRA_CHAIN_SHA256:
+        print("signing chain absent or invalid; offline auto-renew skipped (run --install-chain once)")
+        return 0
+    if not cert_path.is_file() or not key_path.is_file():
+        print("cert/key pair absent; offline auto-renew skipped")
+        return 0
+    days = cert_info(cert_path)["days"]
+    threshold = uci_int("cert_renew_days", 30)
+    if days > threshold:
+        print(f"leaf valid for {days} days (> {threshold}); no auto-renew")
+        return 0
+    print(f"leaf expires in {days} days (<= {threshold}); auto-renewing")
+    return renew(chain_path, cert_path, key_path, force=False, days=VALIDITY_DAYS)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--install-chain", action="store_true")
+    ap.add_argument("--chain", type=Path, default=None,
+                    help="local emudhra_chain.pem source for --install-chain")
+    ap.add_argument("--renew", action="store_true")
+    ap.add_argument("--force", action="store_true", help="renew even if not near expiry")
+    ap.add_argument("--days", type=int, default=VALIDITY_DAYS)
+    ap.add_argument("--auto", action="store_true")
+    ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--interval", type=int, default=6 * 3600)
+    args = ap.parse_args()
+
+    cert_path = Path(uci_get("cert", DEFAULT_CERT))
+    key_path = Path(uci_get("key", DEFAULT_KEY))
+    chain_path = Path(uci_get("cert_chain", DEFAULT_CHAIN))
+
+    if args.install_chain:
+        return install_chain(chain_path, args.chain)
+    if args.status:
+        return status(chain_path, cert_path, key_path)
+    if args.renew:
+        return renew(chain_path, cert_path, key_path, args.force, args.days)
+    if args.auto:
+        return auto_renew(chain_path, cert_path, key_path)
+    if args.watch:
+        while True:
+            try:
+                auto_renew(chain_path, cert_path, key_path)
+            except Exception as e:
+                print(f"[psportal-cert] auto-renew error: {e}", file=sys.stderr)
+            time.sleep(args.interval)
+    ap.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"psportal-cert: ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

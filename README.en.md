@@ -5,7 +5,7 @@
 > Bringing the [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) temporary root chain for PlayStation Portal onto an OpenWrt router: no ESP32-C3 or Windows hotspot, no WiFi/SSID created — only the Portal's DNS/NTP is isolated and its WAN access is controlled by MAC.
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.2](https://img.shields.io/badge/release-v0.1.2-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.2)
+[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.3)
 
 Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, with a separate Simplified Chinese language pack `luci-i18n-psportal-jailbreak-zh-cn`. Upstream asset sync history is recorded in [`UPSTREAM.json`](UPSTREAM.json).
 
@@ -13,7 +13,7 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 
 ## Features
 
-- **Single-device, multi-tab management**: LuCI "Network → PS Portal Jailbreak". A Portal MAC is required before enabling (installed with `enabled=0`). The main page handles enabling and network isolation mode; the "Detailed Blocking Rules" tab manages all domain/IP rules; the optional "Region Code & Channels" tab provides a default-off tool for changing the Japanese SKU to the US region.
+- **Single-device, multi-tab management**: LuCI "Network → PS Portal Jailbreak". A Portal MAC is required before enabling (installed with `enabled=0`). The main page handles enabling and network isolation mode; the "Detailed Blocking Rules" tab manages all domain/IP rules; the optional "Region Code & Channels" tab provides a default-off tool for changing the Japanese SKU to the US region; the "TLS Certificate Renewal" tab provides local automatic/manual renewal.
 - **Automatic dual-chain selection**: with `auto_chain=1`, the product ID returned by the Portal's update check selects either the 5.x `www/` chain or the 6.x / 7.3.0 `www-fw73/` chain; set `auto_chain=0` to pin one chain.
 - **Precise isolation without disrupting the LAN**: adds a same-subnet alias `spoof_ip` on `br-lan` and uses DHCP tag `pspp_tag` to send option 6 (DNS) / 42 (NTP) only to the Portal MAC. The main `dnsmasq` and `uHTTPd` are narrowed by listening IP only (**never stopped**), so other LAN devices and LuCI remain unaffected.
 - **Coexistence with `luci-app-switch2-block`**: init order `S95switch2-block` → `S96openwrt-psportal-jailbreak`; `spoof_ip` automatically avoids the other plugin's address, and shared service narrowing settings are not overwritten.
@@ -21,7 +21,8 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 - **Share button returns to Vulcan**: the DualSense Share button (`BTN_SELECT`) launches Vulcan from foreground apps such as Console. The device-side `portal-sharekey.sh` matches `Wireless Controller` exactly and reopens `getevent` every 10 seconds; the router-side `psportal-sharekey-guard` redeploys automatically about 10 seconds after a Portal framework soft-restart (Sony Logo → login screen).
 - **Live readiness gate**: `psportal-status` evaluates L0–L3 every 6 seconds and atomically writes `/tmp/psportal/portal_state.json`. When ready, `info.json` returns a valid signed 6.0.0 manifest so the Portal considers itself up to date and stops showing update or "no internet connection" prompts. After a Portal reboot, `ready=false` restores the jailbreak page — **the jailbreak must be run again; there is no persistent bypass**.
 - **APK delivery from the plugin**: LuCI same-origin `POST /cgi-bin/psportal-deliver`, relayed via `/tmp/psportal` tmpfs, then `adb push` + `pm install -r`. Works over HTTP and HTTPS, 200 MB limit, temporary files on both ends are cleaned up in `finally`, and **APKs never touch overlay flash**.
-- **Mode-aware self-check**: `psportal-check` verifies DNS, ports, service liveness, firewall policy, coexistence, post-install apps, readiness gate and APK delivery, and adapts its checks to the selected isolation mode.
+- **Local TLS leaf renewal**: after caching the public eMudhra signing chain from mitmproxy v12.3.1 once (SHA-256 pinned), the router can re-mint a 365-day leaf fully offline, automatically or on demand, with double backups, SAN/key-pair verification, automatic rollback and manifest refresh — no PC rebuild needed.
+- **Mode-aware self-check**: `psportal-check` verifies DNS, ports, service liveness, firewall policy, coexistence, post-install apps, readiness gate, APK delivery and certificate remaining days, and adapts its checks to the selected isolation mode.
 
 ---
 
@@ -128,6 +129,7 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 - Isolation policy: `net_mode`, `block_wan`, `fw_mode`, `block_ext_dns`, `block_dot`, `block_ipv6`
 - Rule lists: `trigger_domain`, `blocked_domain`, `doh_domain`, `doh_ip`, `block_ip`
 - Chain and assets: `auto_chain`, `www`, `www_legacy`, `jwt`, `cert`, `key`, `adb_key`, `state_dir`, `apk`, `gate_on_ready`
+- Certificate renewal: `cert_auto_renew` (default `1`), `cert_renew_days` (default `30`), `cert_chain` (default `/etc/psportal/certs/emudhra_chain.pem`)
 - Post-processing: `auto_install_launcher`, `launcher_component`, `console_apk`, `console_package`, `console_activity`, `auto_install_console`
 - Region code (default `0`): `region_uc4`, `region_backup_dir` (default `/etc/psportal/region-backup`)
 
@@ -156,6 +158,17 @@ Risks: warranty, regional regulations and PSN account implications, and reliance
 
 ---
 
+## TLS Certificate and Local Renewal
+
+`server.pem` is a 365-day P-256 leaf (`CN=dwc.dl.playstation.net`, 9 SANs) signed by the publicly disclosed eMudhra `EM OV TLS CA - G3C` intermediate from mitmproxy v12.3.1, chaining up to the `emSign Root TLS CA - G3` trusted by the PS Portal. **A self-signed certificate cannot replace it.** When the leaf expires, the Portal WebView fails with `ERR_CERT_DATE_INVALID` and the jailbreak page stops loading.
+
+1. **Install the signing chain once**: in LuCI "TLS Certificate Renewal", click "Install Signing Chain", or run `psportal-cert --install-chain`. It fetches the chain from mitmproxy v12.3.1, verifies SHA-256 (`69df0127…c475c7dce9d`), and caches it with its CA private key at `/etc/psportal/certs/emudhra_chain.pem` (0600). Use `--chain <local-file>` for offline import. The signing chain is **never committed to the public repository**.
+2. **Automatic renewal**: with `cert_auto_renew=1`, `psportal-cert --watch` checks every 6 hours and regenerates the leaf offline when remaining days ≤ `cert_renew_days` (default 30).
+3. **Manual renewal**: click "Renew Certificate Now" in LuCI (with confirmation) or run `psportal-cert --renew --force`; plain `psportal-cert --renew` only acts when near expiry. The previous cert/key pair is backed up to `/etc/psportal/cert-backup/<timestamp>/`, the new leaf is verified for key pairing, all 9 SANs and validity, `manifest.sha256` is refreshed and the service is restarted; any failure rolls back automatically.
+4. **Status**: `psportal-cert --status` or the `[INFO]` section of `psportal-check` shows remaining days, chain verification and watcher status; a `[WARN]` is printed when remaining days ≤ threshold (without affecting `PASS/FAIL`).
+
+---
+
 ## Network Topology
 
 ```mermaid
@@ -181,6 +194,7 @@ flowchart LR
 | `psportal-sharekey-guard` | Router-side keepalive for the device-side Share button listener |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | Deliver and install an APK over stdin (`--token` prints the local token) |
 | `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | Optional region tool (default off; `--apply` requires `region_uc4=1`; apply/restore run via the bundled root hook on the next jailbreak) |
+| `psportal-cert --status\|--install-chain\|--renew\|--auto\|--watch` | Local TLS leaf status, signing chain cache, manual/auto renewal and 6h watcher |
 | `psportal-check` | Mode-aware self-check; returns non-zero on failure |
 | `logread -f` / `tail -f /tmp/psportal/access.log` | Live system log and access log |
 
@@ -217,7 +231,7 @@ CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, An
 1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening via `psportal-sharekey-guard`.
 2. **Configure before enabling**: the service refuses to start without a valid `portal_mac`; `postinst` also disables the service by default.
 3. **opkg full-package upgrades**: `prerm` resets `enabled` and removes the `br-lan` alias. Back up `/etc/config/psportal` beforehand, restore it afterwards, and rerun `psportal-setup`.
-4. **Router clock**: certificate validation requires a correct system time (2026–2035); an unsynchronized clock breaks TLS verification.
+4. **Router clock and certificate validity**: certificate validation requires a correct system time; an unsynchronized clock breaks TLS verification. The leaf is valid for 365 days (currently until 2027-12-24 GMT). Install the signing chain and enable auto-renew at least 30 days ahead; `server.pem` and `leaf_key.pem` must remain a matching pair.
 5. This project is intended only for personally owned devices and technical research; comply with local laws and regulations and Sony's terms.
 
 ---

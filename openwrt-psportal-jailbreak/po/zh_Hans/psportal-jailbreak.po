@@ -509,3 +509,57 @@ msgstr "PS Portal 区域码"
 
 msgid "Region helper execution failed: "
 msgstr "区域码工具执行失败："
+
+msgid "TLS Certificate Renewal"
+msgstr "TLS 证书续期"
+
+msgid "Automatic TLS Leaf Renewal"
+msgstr "自动续签 TLS 叶证书"
+
+msgid "When enabled, psportal-cert --watch checks every 6 hours and automatically regenerates the 365-day eMudhra-signed leaf once the remaining validity reaches the threshold below. Requires the signing chain to be installed once via \"Install Signing Chain\"."
+msgstr "开启后，psportal-cert --watch 每 6 小时检查一次，当剩余有效期达到下方阈值时自动重新签发 365 天 eMudhra 叶证书。需先通过「安装签发链」在路由器上缓存一次签发链。"
+
+msgid "Auto-Renew Threshold (Days)"
+msgstr "自动续签阈值（天）"
+
+msgid "Renew automatically when the TLS leaf has this many days or fewer remaining. Keep at least 7 days to allow for clock skew."
+msgstr "当 TLS 叶证书剩余天数小于等于该值时自动续签；建议不少于 7 天，以容忍时钟偏差。"
+
+msgid "Local Certificate Tools"
+msgstr "本地证书工具"
+
+msgid "The TLS leaf is locally signed by the publicly disclosed eMudhra intermediate from mitmproxy v12.3.1 (SHA-256 pinned). That chain must be fetched and cached on the router once (\"Install Signing Chain\"); afterwards both automatic and manual renewal work fully offline. Renewal backs up the existing pair, mints a new 365-day P-256 leaf with the same 9 SANs, verifies key pairing and SANs, refreshes manifest.sha256 and restarts the service, with automatic rollback on failure. Never replace the leaf with a self-signed certificate: the PS Portal will reject it."
+msgstr "TLS 叶证书由 mitmproxy v12.3.1 公开的 eMudhra 中间 CA 本地签发（SHA-256 固定校验）。需先点击「安装签发链」在路由器上缓存一次签发链，之后自动与手动续签均可完全离线完成。续签会先备份原有证书与私钥，签发带相同 9 个 SAN 的 365 天 P-256 叶证书，校验私钥配对与 SAN，刷新 manifest.sha256 并重启服务，失败自动回滚。切勿用自签证书替换：PS Portal 会拒绝信任。"
+
+msgid "Read Certificate Status"
+msgstr "查看证书状态"
+
+msgid "Install Signing Chain"
+msgstr "安装签发链"
+
+msgid "Renew Certificate Now"
+msgstr "立即续签证书"
+
+msgid "Running certificate helper..."
+msgstr "正在执行证书工具..."
+
+msgid "Calling psportal-cert %s..."
+msgstr "正在调用 psportal-cert %s..."
+
+msgid "TLS Certificate"
+msgstr "TLS 证书"
+
+msgid "Certificate helper execution failed: "
+msgstr "证书工具执行失败："
+
+msgid "Confirm manual TLS certificate renewal"
+msgstr "确认手动续签 TLS 证书"
+
+msgid "This will mint a new 365-day eMudhra-signed TLS leaf on the router, replacing server.pem and leaf_key.pem, refreshing manifest.sha256 and briefly restarting the jailbreak service."
+msgstr "这将在路由器上签发新的 365 天 eMudhra 叶证书，替换 server.pem 与 leaf_key.pem，刷新 manifest.sha256 并短暂重启越狱服务。"
+
+msgid "The previous pair is backed up under /etc/psportal/cert-backup and restored automatically if any verification fails. Requires the signing chain to be installed first."
+msgstr "原证书与私钥会备份到 /etc/psportal/cert-backup，任何校验失败都会自动回滚。需要先安装签发链。"
+
+msgid "Confirm and Renew"
+msgstr "确认并续签"

@@ -5,7 +5,7 @@
 > 把 [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) 的 PlayStation Portal 临时 Root 方案搬进 OpenWrt 路由器：无需 ESP32-C3 / Windows 热点，不创建 WiFi/SSID，只隔离 Portal 的 DNS/NTP，并按 MAC 控制其 WAN 访问。
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.2](https://img.shields.io/badge/release-v0.1.2-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.2)
+[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.3)
 
 支持 **OpenWrt 24.10.5（opkg / `.ipk`）** 与 **25.12.7（apk / `.apk`）**，含独立简体中文语言包 `luci-i18n-psportal-jailbreak-zh-cn`。上游资产同步记录见 [`UPSTREAM.json`](UPSTREAM.json)。
 
@@ -13,7 +13,7 @@
 
 ## 功能概览
 
-- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具。
+- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具，「TLS 证书续期」Tab 提供本地自动/手动续签。
 - **双链自动选择**：`auto_chain=1` 根据 Portal 更新检查返回的 product ID 自动分发 5.x 的 `www/` 链或 6.x / 7.3.0 的 `www-fw73/` 链；也可 `auto_chain=0` 固定单一链。
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
@@ -21,7 +21,8 @@
 - **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
 - **实时就绪门控**：`psportal-status` 每 6 秒评估 L0–L3 并原子写 `/tmp/psportal/portal_state.json`。就绪时 `info.json` 返回合法 6.0.0 签名清单，Portal 判定「已是最新」，不会反复弹更新页或「请连接互联网」；Portal 重启后 `ready=false` 自动恢复越狱页，**必须重新越狱，不提供持久跳过**。
 - **从插件向 Portal 投递 APK**：LuCI 同源 `POST /cgi-bin/psportal-deliver`，经 `/tmp/psportal` tmpfs 中转后 `adb push` + `pm install -r`，HTTP/HTTPS 均可，上限 200 MB，两端临时文件在 `finally` 中清除，**APK 不落 overlay flash**。
-- **模式自适应自检**：`psportal-check` 覆盖 DNS/端口/服务存活/防火墙策略/共存/后装应用/就绪门控/APK 投递，并按当前模式核验对应的分流与拦截规则。
+- **本地 TLS 叶证书续期**：缓存一次 mitmproxy v12.3.1 公开的 eMudhra 中间签发链（SHA-256 固定校验）后，路由器可完全离线自动/手动重签 365 天叶证书，带双备份、SAN 与私钥配对复验、自动回滚与清单刷新，无需回到 PC 重编译。
+- **模式自适应自检**：`psportal-check` 覆盖 DNS/端口/服务存活/防火墙策略/共存/后装应用/就绪门控/APK 投递/证书剩余天数，并按当前模式核验对应的分流与拦截规则。
 
 ---
 
@@ -128,6 +129,7 @@ psportal-check
 - 隔离策略：`net_mode`、`block_wan`、`fw_mode`、`block_ext_dns`、`block_dot`、`block_ipv6`
 - 规则列表：`trigger_domain`、`blocked_domain`、`doh_domain`、`doh_ip`、`block_ip`
 - 链路与资产：`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`gate_on_ready`
+- 证书续期：`cert_auto_renew`（默认 `1`）、`cert_renew_days`（默认 `30`）、`cert_chain`（默认 `/etc/psportal/certs/emudhra_chain.pem`）
 - 后处理：`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`
 - 区域码（默认 `0`）：`region_uc4`、`region_backup_dir`（默认 `/etc/psportal/region-backup`）
 
@@ -156,6 +158,17 @@ uci commit psportal && psportal-setup
 
 ---
 
+## TLS 证书与本地续期
+
+`server.pem` 是由 mitmproxy v12.3.1 公开的 eMudhra `EM OV TLS CA - G3C` 中间 CA 签发的 365 天 P-256 叶证书（`CN=dwc.dl.playstation.net`，含 9 个 SAN），链到 PS Portal 信任的 `emSign Root TLS CA - G3`。**不能用自签证书替代**。叶证书到期会导致 Portal WebView 报 `ERR_CERT_DATE_INVALID`，越狱页无法加载。
+
+1. **一次性安装签发链**：在 LuCI「TLS 证书续期」Tab 点击「安装签发链」，或执行 `psportal-cert --install-chain`。它会从 mitmproxy v12.3.1 拉取并校验 SHA-256（`69df0127…c475c7dce9d`），连同中间 CA 私钥以 0600 缓存到 `/etc/psportal/certs/emudhra_chain.pem`；也可用 `--chain 本地文件` 离线导入。签发链**不进入公开仓库**。
+2. **自动续签**：`cert_auto_renew=1` 时，`psportal-cert --watch` 每 6 小时检查一次；当剩余天数 ≤ `cert_renew_days`（默认 30）时自动生成新叶证书并替换，全程离线。
+3. **手动续签**：LuCI 点击「立即续签证书」（二次确认），或执行 `psportal-cert --renew --force`；仅接近到期时可直接 `psportal-cert --renew`。执行前备份旧证书与私钥到 `/etc/psportal/cert-backup/<时间戳>/`，签发后校验私钥配对、9 个 SAN 与有效期，刷新 `manifest.sha256` 并重启服务；任一步失败自动回滚。
+4. **状态查看**：`psportal-cert --status` 或 `psportal-check` 的 `[INFO]` 段显示剩余天数、链校验与 watcher 状态；剩余 ≤ 阈值时额外输出 `[WARN]`（不污染 `PASS/FAIL` 计数）。
+
+---
+
 ## 网络拓扑
 
 ```mermaid
@@ -181,6 +194,7 @@ flowchart LR
 | `psportal-sharekey-guard` | 路由器侧保活设备端 Share 键监听 |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | 经 stdin 向 Portal 投递并安装 APK（`--token` 打印本地令牌） |
 | `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | 可选区域码工具（默认关闭；`--apply` 需先设 `region_uc4=1`；应用/恢复借内置 root 钩子在下一次越狱执行） |
+| `psportal-cert --status\|--install-chain\|--renew\|--auto\|--watch` | 本地 TLS 叶证书状态、签发链缓存、手动/自动续签与 6h 定时看护 |
 | `psportal-check` | 模式自适应自检，失败返回非 0 |
 | `logread -f` / `tail -f /tmp/psportal/access.log` | 实时日志与访问记录 |
 
@@ -217,7 +231,7 @@ CI 门禁确保公开树与 zip 不含 `adbkey`、`leaf_key.pem`、Android APK �
 1. **临时 Root 只在内存生效**：PS Portal 完整重启后 `TCP:5555` 与 root 消失，需要重新走一次软件更新详情触发越狱；框架软重启由 `psportal-sharekey-guard` 自动恢复 Share 键监听。
 2. **先设置、后启用**：没有合法 `portal_mac` 时服务拒绝启动；`postinst` 也会默认禁用服务。
 3. **opkg 整包升级**：`prerm` 会重置 `enabled` 并移除 `br-lan` 别名，升级前建议备份 `/etc/config/psportal`，装完回填并重跑 `psportal-setup`。
-4. **路由器时钟**：证书校验要求系统时间正确（2026–2035），时钟未同步会影响 TLS 验证。
+4. **路由器时钟与证书有效期**：证书校验要求系统时间正确，时钟未同步会影响 TLS 验证。叶证书有效期 365 天（当前至 2027-12-24 GMT），建议至少提前 30 天在 LuCI 安装签发链并开启自动续签；`server.pem` 与 `leaf_key.pem` 必须成对有效。
 5. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
 
 ---

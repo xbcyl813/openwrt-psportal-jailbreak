@@ -252,5 +252,28 @@ else
 fi
 
 echo ""
+echo "=== TLS CERTIFICATE ==="
+cert_path=$(uci -q get "${CONF}.global.cert" 2>/dev/null || :)
+[ -n "$cert_path" ] || cert_path="/usr/share/psportal/server.pem"
+key_path=$(uci -q get "${CONF}.global.key" 2>/dev/null || :)
+[ -n "$key_path" ] || key_path="/usr/share/psportal/leaf_key.pem"
+chain_path=$(uci -q get "${CONF}.global.cert_chain" 2>/dev/null || :)
+[ -n "$chain_path" ] || chain_path="/etc/psportal/certs/emudhra_chain.pem"
+auto_renew=$(uci -q get "${CONF}.global.cert_auto_renew" 2>/dev/null || :)
+[ -n "$auto_renew" ] || auto_renew="1"
+echo "[INFO] cert_auto_renew: $auto_renew"
+if [ -x /usr/bin/psportal-cert ]; then
+	/usr/bin/psportal-cert --status 2>/dev/null | grep -E '^(key pair:|valid:|chain sha256:)' || :
+	/usr/bin/psportal-cert --status 2>/dev/null | grep -q '\[RENEW SOON\]' && echo "[WARN] TLS leaf certificate expires soon; run: psportal-cert --renew"
+	check "cert renewal watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-cert --watch'"
+elif [ -f "$cert_path" ] && command -v openssl >/dev/null 2>&1; then
+	enddate=$(openssl x509 -in "$cert_path" -noout -enddate 2>/dev/null | cut -d= -f2)
+	echo "[INFO] TLS leaf notAfter: $enddate (install psportal-cert for local renewal)"
+else
+	echo "[INFO] psportal-cert helper not installed"
+fi
+[ -f "$chain_path" ] && echo "[INFO] local signing chain cached: $chain_path" || echo "[INFO] local signing chain not cached (run psportal-cert --install-chain once)"
+
+echo ""
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

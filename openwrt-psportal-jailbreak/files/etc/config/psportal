@@ -127,6 +127,13 @@ config global 'global'
 	option jwt '/usr/share/psportal/info.json.jwt'
 	option cert '/usr/share/psportal/server.pem'
 	option key '/usr/share/psportal/leaf_key.pem'
+	# Local TLS leaf renewal: the eMudhra signing chain (public mitmproxy
+	# v12.3.1 intermediate + its CA key, SHA-256 pinned) is cached once via
+	# `psportal-cert --install-chain`, then renewal runs fully offline.
+	# cert_auto_renew=1 renews automatically when <= cert_renew_days remain.
+	option cert_auto_renew '1'
+	option cert_renew_days '30'
+	option cert_chain '/etc/psportal/certs/emudhra_chain.pem'
 	option state_dir '/tmp/psportal'
 	option apk '/usr/share/psportal/vulcan-launcher.apk'
 	# auto_install_launcher / auto_install_console: independent post-root ADB

@@ -17,7 +17,7 @@ define Package/openwrt-psportal-jailbreak
   SECTION:=net
   CATEGORY:=Network
   TITLE:=PlayStation Portal temporary-root DNS-channel appliance (OpenWrt)
-  DEPENDS:=+python3 +python3-openssl +uci +dnsmasq +uhttpd +luci-base
+  DEPENDS:=+python3 +python3-openssl +openssl-util +uci +dnsmasq +uhttpd +luci-base
 endef
 
 define Package/openwrt-psportal-jailbreak/description
@@ -64,7 +64,7 @@ define Build/Compile
 endef
 
 define Package/openwrt-psportal-jailbreak/install
-	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/usr/bin $(1)/etc/psportal/region-backup
+	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/usr/bin $(1)/etc/psportal/region-backup $(1)/etc/psportal/certs $(1)/etc/psportal/cert-backup
 	$(INSTALL_DIR) $(1)/usr/share/psportal/www $(1)/usr/share/psportal/www-fw73
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/psportal-jailbreak $(1)/www/cgi-bin
@@ -79,6 +79,8 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_BIN) ./files/usr/bin/psportal-assets $(1)/usr/bin/psportal-assets
 	$(INSTALL_BIN) ./files/usr/bin/psportal-deliver-apk $(1)/usr/bin/psportal-deliver-apk
 	$(INSTALL_BIN) ./files/usr/bin/psportal-region $(1)/usr/bin/psportal-region
+	$(INSTALL_BIN) ./files/usr/bin/psportal-cert $(1)/usr/bin/psportal-cert
+	@chmod 700 $(1)/etc/psportal/certs $(1)/etc/psportal/cert-backup
 	$(INSTALL_BIN) ./files/www/cgi-bin/psportal-deliver $(1)/www/cgi-bin/psportal-deliver
 	$(INSTALL_DATA) ./files/usr/share/psportal/pspp_server.py $(1)/usr/share/psportal/pspp_server.py
 	$(INSTALL_DATA) ./files/usr/share/psportal/info.json.jwt $(1)/usr/share/psportal/info.json.jwt
