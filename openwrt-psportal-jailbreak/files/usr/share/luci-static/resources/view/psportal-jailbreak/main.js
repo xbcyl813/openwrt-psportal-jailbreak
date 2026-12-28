@@ -237,7 +237,7 @@ return view.extend({
 		ui.showModal(_('Running self-test...'), [
 			E('p', { 'class': 'spinning' }, _('Calling psportal-check to verify the DNS channel, server ports, shared services and WAN block...'))
 		]);
-		return fs.exec('/usr/bin/psportal-check', [], { timeout: 120 }).then(function(res) {
+		return fs.exec('/usr/bin/psportal-check', []).then(function(res) {
 			var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
 			ui.hideModal();
 			this.showResultModal(_('Self-Test Results'), out, res && res.code !== 0);
