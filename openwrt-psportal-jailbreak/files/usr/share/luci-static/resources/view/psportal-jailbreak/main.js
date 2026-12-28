@@ -116,6 +116,7 @@ return view.extend({
 		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
 		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
 		var savedGateOnReady = uci.get('psportal', 'global', 'gate_on_ready') || '1';
+		var savedRegionUc4 = uci.get('psportal', 'global', 'region_uc4') || '0';
 
 		var curEnabled = opts.enableOpt ? opts.enableOpt.formvalue('global') : savedEnabled;
 		var curMac = opts.macOpt ? opts.macOpt.formvalue('global') : savedMac;
@@ -128,6 +129,7 @@ return view.extend({
 		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
 		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
 		var curGateOnReady = opts.gateOnReadyOpt ? opts.gateOnReadyOpt.formvalue('global') : savedGateOnReady;
+		var curRegionUc4 = opts.regionUc4Opt ? opts.regionUc4Opt.formvalue('global') : savedRegionUc4;
 
 		var changes = uci.changes();
 		var hasPending = changes && changes['psportal'] && Object.keys(changes['psportal']).length > 0;
@@ -144,7 +146,8 @@ return view.extend({
 			curFwMode !== savedFwMode ||
 			curAutoLauncher !== savedAutoLauncher ||
 			curAutoConsole !== savedAutoConsole ||
-			curGateOnReady !== savedGateOnReady
+			curGateOnReady !== savedGateOnReady ||
+			curRegionUc4 !== savedRegionUc4
 		);
 	},
 
@@ -185,6 +188,16 @@ return view.extend({
 			var btns = checkRow.querySelectorAll('button, input[type="button"]');
 			for (var i = 0; i < btns.length; i++) {
 				this.setButtonDisabledState(btns[i], !canCheck);
+			}
+		}
+		var regionRow = this.getOptionRow(rootEl, '_region_actions');
+		if (regionRow) {
+			var savedRegion = uci.get('psportal', 'global', 'region_uc4') || '0';
+			var regionEnabled = opts.regionUc4Opt ? opts.regionUc4Opt.formvalue('global') : savedRegion;
+			var canPatch = (regionEnabled === '1') && (enabled === '1') && !this.hasUnsavedConfig(opts);
+			var patchBtns = regionRow.querySelectorAll('[data-region-patch="1"]');
+			for (var j = 0; j < patchBtns.length; j++) {
+				this.setButtonDisabledState(patchBtns[j], !canPatch);
 			}
 		}
 	},
@@ -232,6 +245,108 @@ return view.extend({
 			ui.hideModal();
 			ui.addNotification(null, E('p', _('Self-test execution failed: ') + (err.message || err)), 'error');
 		});
+	},
+
+	confirmRegionApply: function() {
+		return new Promise(function(resolve, reject) {
+			ui.showModal(_('Confirm UC4 region modification'), [
+				E('p', { 'style': 'font-weight:bold; font-size:14px; line-height:1.6;' },
+					_('This will modify the 3-byte region identifier in /mnt/vendor/persist/.sn.bin on your PS Portal (JPN -> UC4), enabling US 5 GHz channels 149-165 after a reboot.')),
+				E('p', { 'style': 'line-height:1.6;' },
+					_('A double-ended verified backup is created first, an already patched device is skipped, all other 125 bytes and the write result are verified, and failures are rolled back automatically. The 3-byte write runs through the bundled root hook on the next Portal jailbreak (no manual injection needed); restore JPN with --restore before any official firmware update.')),
+				E('div', { 'class': 'right', 'style': 'margin-top:15px;' }, [
+					E('button', { 'class': 'btn cbi-button-neutral', 'click': function() { ui.hideModal(); reject(new Error(_('Cancelled'))); } }, _('Cancel')),
+					E('button', {
+						'class': 'btn cbi-button-action important',
+						'click': function() { ui.hideModal(); resolve(); }
+					}, _('Confirm and Apply'))
+				])
+			]);
+		});
+	},
+
+	handleRegionAction: function(mode, opts) {
+		var self = this;
+		if (mode === '--apply' || mode === '--dry-run') {
+			if (this.hasUnsavedConfig(opts)) {
+				ui.addNotification(null, E('p', _('Unsaved changes detected. Please click Save & Apply first.')), 'warning');
+				return;
+			}
+		}
+		var run = function() {
+			ui.showModal(_('Running region helper...'), [
+				E('p', { 'class': 'spinning' }, _('Calling psportal-region %s...').format(mode))
+			]);
+			return fs.exec('/usr/bin/psportal-region', [mode]).then(function(res) {
+				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+				ui.hideModal();
+				if ((mode === '--apply' || mode === '--restore') && out.indexOf('STAGED:') >= 0) {
+					self.showStagedTaskModal(mode, out);
+					return;
+				}
+				self.showResultModal(_('PS Portal Region'), out, res && res.code !== 0);
+			}).catch(function(err) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', _('Region helper execution failed: ') + (err.message || err)), 'error');
+			});
+		};
+		if (mode === '--apply') {
+			return this.confirmRegionApply().then(run).catch(function(err) {
+				if (err && err.message !== _('Cancelled')) {
+					ui.addNotification(null, E('p', err.message || String(err)), 'error');
+				}
+			});
+		}
+		return run();
+	},
+
+	showStagedTaskModal: function(mode, out) {
+		var self = this;
+		var title = (mode === '--apply')
+			? _('Root task staged: UC4 patch')
+			: _('Root task staged: JPN restore');
+		ui.showModal(title, [
+			E('p', { 'style': 'line-height:1.6;' },
+				_('Tap "Jailbreak" on the PS Portal once (or reboot it). The bundled root hook will execute the fixed 3-byte task automatically; this page will then verify the result and restore the ready gate.')),
+			E('pre', { 'style': 'max-height:220px; overflow:auto; font-size:11px; white-space:pre-wrap;' }, out),
+			E('div', { 'class': 'right', 'style': 'margin-top:15px;' }, [
+				E('button', { 'class': 'btn cbi-button-negative', 'click': function() {
+					ui.hideModal();
+					fs.exec('/usr/bin/psportal-region', ['--cancel']).then(function(r) {
+						var text = ((r && r.stdout || '') + (r && r.stderr || '')).trim();
+						self.showResultModal(_('PS Portal Region'), text, false);
+					});
+				} }, _('Cancel Staged Task')),
+				E('button', {
+					'class': 'btn cbi-button-action important',
+					'click': function() { ui.hideModal(); self.pollRegionFinish(mode); }
+				}, _('Wait for Completion'))
+			])
+		]);
+	},
+
+	pollRegionFinish: function(mode) {
+		var self = this;
+		var tries = 0;
+		ui.addNotification(null, E('p', _('Waiting for the PS Portal jailbreak to complete the staged task...')), 'notice');
+		var tick = function() {
+			tries++;
+			return fs.exec('/usr/bin/psportal-region', ['--finish']).then(function(res) {
+				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+				if (out.indexOf('PENDING:') >= 0) {
+					if (tries >= 60) {
+						self.showResultModal(_('PS Portal Region'),
+							out + '\n\n' + _('Timed out waiting for the jailbreak. Tap "Jailbreak" on the Portal or run psportal-region --finish later.'), true);
+						return;
+					}
+					return new Promise(function(r) { setTimeout(r, 3000); }).then(tick);
+				}
+				self.showResultModal(_('PS Portal Region'), out, res && res.code !== 0);
+			}).catch(function(err) {
+				ui.addNotification(null, E('p', _('Region finish check failed: ') + (err.message || err)), 'error');
+			});
+		};
+		return tick();
 	},
 
 	showErrorModal: function(message) {
@@ -456,6 +571,7 @@ return view.extend({
 		s.anonymous = true;
 		s.tab('general', _('General Settings'));
 		s.tab('network', _('Detailed Blocking Rules'));
+		s.tab('region', _('Region Code (Optional)'));
 		s.selected_tab = 'general';
 
 		o = s.taboption('general', form.DummyValue, '_status', _('Environment Status'));
@@ -780,6 +896,34 @@ return view.extend({
 			return this.handleCheck(optRefs, isFw4);
 		}, this);
 
+		o = s.taboption('region', form.Flag, 'region_uc4', _('Enable UC4 Region Patch (Manual Only)'),
+			_('Off by default. Enabling this switch only unlocks the manual Apply button; it NEVER modifies the Portal automatically. After Save & Apply, click "Apply UC4 Patch" to change the 3-byte SKU (JPN -> UC4, Wi-Fi country JP -> US) on a Japanese PS Portal so domestic 5 GHz channels 149-165 become available after a reboot.'));
+		o.default = '0';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('psportal', section_id, 'region_uc4');
+			return (v === null || v === undefined || v === '') ? '0' : v;
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var regionUc4Opt = o;
+
+		o = s.taboption('region', form.DummyValue, '_region_actions', _('Region Code Tools'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div style="padding:8px 12px; background:#fff8e6; border-left:4px solid #d97706; border-radius:4px; line-height:1.6; margin-bottom:10px;">' +
+				_('Experimental and manual only: changing /mnt/vendor/persist/.sn.bin carries warranty, regional-regulation and PSN account risks, and requires an active jailbreak (ADB 5555). Backups are stored both on the Portal (/data/local/tmp/psportal-sn.bin.orig) and on the router (/etc/psportal/region-backup). Reboot the Portal for the Wi-Fi country code to take effect, and restore JPN before any official firmware update. Zero-risk alternative: set the main router 5 GHz channel to 36/40/44/48.') +
+				'</div>' +
+				'<div style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
+				'<p style="margin:0 0 8px; font-size:12px; color:#555;">' +
+					_('Status, preview and restore are always available. Preview / Apply require the switch above to be enabled and saved. Apply and Restore stage a fixed 3-byte root task that runs on the next Portal jailbreak (no manual injection needed). An already patched (UC4) file is skipped without rewriting.') +
+				'</p>' +
+				'<button type="button" class="btn cbi-button-neutral" data-region-action="--status">' + _('Read Status') + '</button> ' +
+				'<button type="button" class="btn cbi-button-neutral" data-region-action="--dry-run" data-region-patch="1">' + _('Preview Change') + '</button> ' +
+				'<button type="button" class="btn cbi-button-action" data-region-action="--apply" data-region-patch="1">' + _('Apply UC4 Patch') + '</button> ' +
+				'<button type="button" class="btn cbi-button-negative" data-region-action="--restore">' + _('Restore Original JPN') + '</button>' +
+				'</div>';
+		};
+
 		optRefs = {
 			enableOpt: enableOpt,
 			macOpt: macOpt,
@@ -799,7 +943,8 @@ return view.extend({
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,
 			autoConsoleOpt: autoConsoleOpt,
-			gateOnReadyOpt: gateOnReadyOpt
+			gateOnReadyOpt: gateOnReadyOpt,
+			regionUc4Opt: regionUc4Opt
 		};
 
 		/* LuCI 24.10 View.handleSaveApply calls ui.changes.apply() without
@@ -884,6 +1029,15 @@ return view.extend({
 					ev.preventDefault();
 					return self.handleApkDeliver(node);
 				});
+			}
+			var regionBtns = node.querySelectorAll('[data-region-action]');
+			for (var k = 0; k < regionBtns.length; k++) {
+				(function(btn) {
+					btn.addEventListener('click', function(ev) {
+						ev.preventDefault();
+						return self.handleRegionAction(btn.getAttribute('data-region-action'), optRefs);
+					});
+				})(regionBtns[k]);
 			}
 			return node;
 		});

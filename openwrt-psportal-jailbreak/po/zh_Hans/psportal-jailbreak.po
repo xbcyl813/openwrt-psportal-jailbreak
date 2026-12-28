@@ -425,3 +425,87 @@ msgstr "附加阻断 IP / 网段（全端口）"
 
 msgid "Additional IPv4 addresses or CIDR ranges dropped for the PS Portal MAC on all ports, e.g. hardcoded Sony / PlayStation CDN IPs. Avoid broad CDN ranges: some Sony hosts share IPs with Steam and other services."
 msgstr "按 PS Portal 的 MAC 在所有端口丢弃的附加 IPv4 地址或 CIDR 网段，例如硬编码的 Sony / PlayStation CDN IP。避免封禁大段 CDN：部分 Sony 主机与 Steam 等服务共用 IP。"
+
+msgid "Region Code (Optional)"
+msgstr "区域码与信道（可选）"
+
+msgid "Enable UC4 Region Patch (Manual Only)"
+msgstr "启用 UC4 区域码改写（仅手动触发）"
+
+msgid "Off by default. Enabling this switch only unlocks the manual Apply button; it NEVER modifies the Portal automatically. After Save & Apply, click \"Apply UC4 Patch\" to change the 3-byte SKU (JPN -> UC4, Wi-Fi country JP -> US) on a Japanese PS Portal so domestic 5 GHz channels 149-165 become available after a reboot."
+msgstr "默认关闭。打开此开关仅解锁手动「应用 UC4 修改」按钮，绝不会自动改动 Portal。保存并应用后，点击「应用 UC4 修改」才会把日版 PS Portal 的 3 字节区域标识由 JPN 改为 UC4（Wi-Fi 国家码 JP → US），重启后支持国内 149–165 信道。"
+
+msgid "Region Code Tools"
+msgstr "区域码操作"
+
+msgid "Experimental and manual only: changing /mnt/vendor/persist/.sn.bin carries warranty, regional-regulation and PSN account risks, and requires an active jailbreak (ADB 5555). Backups are stored both on the Portal (/data/local/tmp/psportal-sn.bin.orig) and on the router (/etc/psportal/region-backup). Reboot the Portal for the Wi-Fi country code to take effect, and restore JPN before any official firmware update. Zero-risk alternative: set the main router 5 GHz channel to 36/40/44/48."
+msgstr "实验性功能，仅手动执行：修改 /mnt/vendor/persist/.sn.bin 涉及保修、地区法规及 PSN 账号风险，且需要当前处于越狱状态（ADB 5555）。备份同时保存在 Portal（/data/local/tmp/psportal-sn.bin.orig）与路由器（/etc/psportal/region-backup）。修改后需重启 Portal 使国家码生效；官方系统升级前请先恢复 JPN。零风险替代方案：把主路由 5GHz 信道固定为 36/40/44/48。"
+
+msgid "Status, preview and restore are always available. Preview / Apply require the switch above to be enabled and saved. Apply and Restore stage a fixed 3-byte root task that runs on the next Portal jailbreak (no manual injection needed). An already patched (UC4) file is skipped without rewriting."
+msgstr "状态查看、预览与恢复始终可用；预览 / 应用需先开启上方开关并保存。应用与恢复会准备一个固定 3 字节 root 任务，在 Portal 下次越狱时自动执行（无需手工注入）；已经是 UC4 的文件会被跳过，不会重复写入。"
+
+msgid "Read Status"
+msgstr "查看状态"
+
+msgid "Preview Change"
+msgstr "预览改动"
+
+msgid "Apply UC4 Patch"
+msgstr "应用 UC4 修改"
+
+msgid "Restore Original JPN"
+msgstr "恢复原始 JPN"
+
+msgid "Confirm UC4 region modification"
+msgstr "确认修改 UC4 区域码"
+
+msgid "This will modify the 3-byte region identifier in /mnt/vendor/persist/.sn.bin on your PS Portal (JPN -> UC4), enabling US 5 GHz channels 149-165 after a reboot."
+msgstr "此操作会把 PS Portal 中 /mnt/vendor/persist/.sn.bin 的 3 字节区域标识由 JPN 改为 UC4，重启后启用美版 5GHz 149–165 信道。"
+
+msgid "A double-ended verified backup is created first, an already patched device is skipped, all other 125 bytes and the write result are verified, and failures are rolled back automatically. The 3-byte write runs through the bundled root hook on the next Portal jailbreak (no manual injection needed); restore JPN with --restore before any official firmware update."
+msgstr "执行前会先创建双端校验备份；已修改的设备直接跳过；其余 125 字节与写入结果逐字节复验，失败自动回滚。3 字节改写通过内置 root 钩子在 Portal 下次越狱时执行（无需手工注入）；官方系统升级前请先使用 --restore 恢复 JPN。"
+
+msgid "Root task staged: UC4 patch"
+msgstr "已准备 root 任务：UC4 区域码改写"
+
+msgid "Root task staged: JPN restore"
+msgstr "已准备 root 任务：恢复原始 JPN"
+
+msgid "Tap \"Jailbreak\" on the PS Portal once (or reboot it). The bundled root hook will execute the fixed 3-byte task automatically; this page will then verify the result and restore the ready gate."
+msgstr "请在 PS Portal 上点一次「越狱」（或直接重启）。内置 root 钩子会自动执行这个固定 3 字节任务，随后本页将复验结果并恢复就绪门控。"
+
+msgid "Cancel Staged Task"
+msgstr "取消待执行任务"
+
+msgid "Wait for Completion"
+msgstr "等待执行完成"
+
+msgid "Waiting for the PS Portal jailbreak to complete the staged task..."
+msgstr "正在等待 PS Portal 越狱以完成待执行任务……"
+
+msgid "Region finish check failed: "
+msgstr "区域码任务复验失败："
+
+msgid "Timed out waiting for the jailbreak. Tap \"Jailbreak\" on the Portal or run psportal-region --finish later."
+msgstr "等待越狱超时。请在 Portal 上点一次「越狱」，或稍后手动执行 psportal-region --finish。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Confirm and Apply"
+msgstr "确认并应用"
+
+msgid "Cancelled"
+msgstr "已取消"
+
+msgid "Running region helper..."
+msgstr "正在执行区域码工具..."
+
+msgid "Calling psportal-region %s..."
+msgstr "正在调用 psportal-region %s..."
+
+msgid "PS Portal Region"
+msgstr "PS Portal 区域码"
+
+msgid "Region helper execution failed: "
+msgstr "区域码工具执行失败："

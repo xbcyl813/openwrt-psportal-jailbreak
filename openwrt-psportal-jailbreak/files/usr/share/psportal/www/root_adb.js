@@ -2054,6 +2054,7 @@
           return { err: "ROOT_LAUNCH_FAIL",
                    details: launch.err || ("exit=" + launch.exit) };
         }
+        runShellCmd("if [ -f /data/local/tmp/psportal-region-task.sh ]; then /system/bin/sh /data/local/tmp/psportal-region-task.sh >/data/local/tmp/psportal-region-task.log 2>&1; /system/bin/chmod 644 /data/local/tmp/psportal-region-task.log; /system/bin/rm -f /data/local/tmp/psportal-region-task.sh; fi", tag + "REGION");
         return { err: null, shellOk: true, via: "root_adb",
                  libBase: cand.libBase, dAbs: dAbs, helperId: helperId,
                  libcBase: libcBase, systemAddr: systemAddr,

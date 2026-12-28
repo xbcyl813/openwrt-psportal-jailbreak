@@ -1,0 +1,578 @@
+#!/bin/sh
+# psportal-region -- optional, manual-only PS Portal region code (SKU) helper.
+#
+# Changes the 3-byte region identifier in /mnt/vendor/persist/.sn.bin from
+# JPN to UC4 (Wi-Fi country code JP -> US, enabling domestic 149-165 channels)
+# or restores the original JPN value from a verified backup.
+#
+# NOTHING is written unless the user explicitly enables region_uc4=1 in UCI
+# AND invokes `--apply`. `--status` and `--dry-run` are strictly read-only on
+# the Portal; `--restore` works regardless of the switch.
+#
+# When the live ADB shell is unprivileged (normal jailbreak state), --apply
+# and --restore stage a fixed, single-purpose root task into the Portal's
+# bundled rc.sh root hook, temporarily open the jailbreak page, and finish
+# verification automatically via --finish on the next jailbreak. No arbitrary
+# root command interface is exposed; the task may only change 0x43-0x45.
+#
+# Usage:
+#   psportal-region --status    # read-only state, permissions and backup report
+#   psportal-region --dry-run   # preview exact byte change, no device writes
+#   psportal-region --apply     # guarded JPN -> UC4 patch (idempotent, verified)
+#   psportal-region --restore   # restore original JPN from verified backup
+#   psportal-region --finish    # verify/close a staged root task after jailbreak
+#   psportal-region --cancel    # cancel a staged root task and restore gate
+#
+# Every adb call is wrapped in timeout; router-side python3 performs exact
+# 128-byte verification.
+
+CONF="psportal"
+SHARE="/usr/share/psportal"
+DEFAULT_STATE="/tmp/psportal"
+SN_PATH="/mnt/vendor/persist/.sn.bin"
+SN_SIZE=128
+SKU_OFFSET=67          # 0x43
+SKU_LEN=3
+ORIG_SKU="JPN"
+TARGET_SKU="UC4"
+DEV_BACKUP="/data/local/tmp/psportal-sn.bin.orig"
+DEV_TMP="/data/local/tmp/psportal-sn.bin.work"
+ROOT_TEMPLATE="$SHARE/psportal-region-root.sh"
+ROOT_TASK_DEV="/data/local/tmp/psportal-region-task.sh"
+ROOT_LOG_DEV="/data/local/tmp/psportal-region-task.log"
+ROOT_RESULT_DEV="/data/local/tmp/psportal-region-result"
+ROOT_SRC_DEV="/data/local/tmp/psportal-region-src.bin"
+
+log() { echo "[psportal-region] $*"; }
+warn() { echo "[psportal-region] WARNING: $*" >&2; }
+die() { echo "[psportal-region] ERROR: $*" >&2; exit 1; }
+
+uci_get() { uci -q get "$1" 2>/dev/null || :; }
+ROUTER_BACKUP_DIR=$(uci_get "${CONF}.global.region_backup_dir" | tr '\\' '/')
+[ -n "$ROUTER_BACKUP_DIR" ] || ROUTER_BACKUP_DIR="/etc/psportal/region-backup"
+
+state_dir=$(uci_get "${CONF}.global.state_dir" | tr '\\' '/')
+[ -n "$state_dir" ] || state_dir="$DEFAULT_STATE"
+adb_key=$(uci_get "${CONF}.global.adb_key" | tr '\\' '/')
+[ -n "$adb_key" ] || adb_key="$SHARE/adbkey"
+portal_mac=$(uci_get "${CONF}.global.portal_mac" | tr 'a-f-' 'A-F:' | tr -d ' ')
+portal_ip=$(uci_get "${CONF}.global.portal_ip")
+
+MODE="${1:---status}"
+case "$MODE" in
+	--status|--dry-run|--apply|--restore|--finish|--cancel) ;;
+	*) die "unknown mode '$MODE' (use --status, --dry-run, --apply, --restore, --finish or --cancel)" ;;
+esac
+
+mkdir -p "$state_dir/adbhome/.android" 2>/dev/null || :
+if [ -f "$adb_key" ] && [ -f "${adb_key}.pub" ]; then
+	[ -L "$state_dir/adbhome/.android/adbkey" ] || \
+		ln -s "$adb_key" "$state_dir/adbhome/.android/adbkey" 2>/dev/null || :
+	[ -L "$state_dir/adbhome/.android/adbkey.pub" ] || \
+		ln -s "${adb_key}.pub" "$state_dir/adbhome/.android/adbkey.pub" 2>/dev/null || :
+fi
+export HOME="$state_dir/adbhome"
+export ADB_VENDOR_KEYS="$SHARE"
+
+WORK="$state_dir/region-work"
+LOCK="$state_dir/region.lock"
+PENDING="$state_dir/region-pending"
+GATE_ORIG="$state_dir/region-gate.orig"
+cleanup() {
+	rm -rf "$WORK" 2>/dev/null || :
+	rmdir "$LOCK" 2>/dev/null || :
+}
+# Read-only modes never touch the device, so no exclusive lock is needed.
+case "$MODE" in
+	--apply|--restore|--finish|--cancel)
+		if ! mkdir "$LOCK" 2>/dev/null; then
+			die "another psportal-region operation is already in progress ($LOCK)"
+		fi
+		mkdir -p "$WORK" 2>/dev/null || { rmdir "$LOCK"; die "cannot create $WORK"; }
+		trap cleanup EXIT INT TERM HUP
+		;;
+	*)
+		mkdir -p "$WORK" 2>/dev/null || die "cannot create $WORK"
+		trap 'rm -rf "$WORK" 2>/dev/null || :' EXIT INT TERM HUP
+		;;
+esac
+
+command -v python3 >/dev/null 2>&1 || die "python3 is required on the router"
+command -v adb >/dev/null 2>&1 || die "adb client is missing (run preinstall/psportal-deps)"
+
+# ---------- device resolution / ADB ----------
+resolve_portal_ip() {
+	local fixed="$1" lease
+	[ -n "$fixed" ] && { echo "$fixed"; return 0; }
+	[ -n "$portal_mac" ] || return 1
+	lease=$(awk -v m="$portal_mac" 'tolower($2) == tolower(m) { print $3; exit }' \
+		/tmp/dhcp.leases 2>/dev/null)
+	[ -n "$lease" ] && { echo "$lease"; return 0; }
+	return 1
+}
+
+connect_device() {
+	local ip="$1" i=0 devs
+	while [ "$i" -lt 12 ]; do
+		if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], 5555)))' "$ip" >/dev/null 2>&1; then
+			adb connect "${ip}:5555" >/dev/null 2>&1 || :
+			devs=$(adb devices 2>/dev/null || :)
+			if printf '%s\n' "$devs" | grep -q "^${ip}:5555[[:space:]]*device"; then
+				DEV="${ip}:5555"
+				return 0
+			fi
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+adb_sh() {
+	timeout 15 adb -s "$DEV" shell "$1" 2>/dev/null | tr -d '\r'
+}
+
+adb_pull() {
+	timeout 25 adb -s "$DEV" pull "$1" "$2" >/dev/null 2>&1
+}
+
+adb_push() {
+	timeout 25 adb -s "$DEV" push "$1" "$2" >/dev/null 2>&1
+}
+
+sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+
+# Print "<STATE> <SKU> <sha256> <size>" for a local snapshot.
+sn_state() {
+	python3 -c '
+import hashlib, sys
+d = open(sys.argv[1], "rb").read()
+raw = d[0x43:0x46]
+sku = raw.decode("ascii", "replace")
+state = "ORIGINAL" if raw == b"JPN" else ("PATCHED" if raw == b"UC4" else "UNKNOWN")
+print(state, sku, hashlib.sha256(d).hexdigest(), len(d))
+' "$1"
+}
+
+# Validate exact 128-byte layout and construct patched snapshot.
+build_patched() {
+	python3 -c '
+import sys
+src, dst, target = sys.argv[1], sys.argv[2], sys.argv[3].encode("ascii")
+d = open(src, "rb").read()
+if len(d) != 128:
+    sys.exit("unexpected .sn.bin size %d (expected 128)" % len(d))
+if d[0x43:0x46] != b"JPN":
+    sys.exit("source region identifier is not JPN; refusing to patch")
+if len(target) != 3:
+    sys.exit("target SKU must be exactly 3 ASCII bytes")
+p = bytearray(d)
+p[0x43:0x46] = target
+if bytes(p[:0x43]) != d[:0x43] or bytes(p[0x46:]) != d[0x46:]:
+    sys.exit("non-target byte mismatch")
+open(dst, "wb").write(bytes(p))
+' "$1" "$2" "$TARGET_SKU"
+}
+
+# Write a router-side 128-byte snapshot into the Portal file preserving inode,
+# permissions, owner and SELinux context (dd conv=notrunc, never mv/rename).
+write_sn() {
+	local src="$1" tag="$2" rc=0 out
+	adb_push "$src" "$DEV_TMP" || { warn "adb push failed ($tag)"; return 1; }
+	out=$(adb_sh "dd if=$DEV_TMP of=$SN_PATH bs=128 count=1 conv=notrunc 2>&1") || rc=$?
+	if [ "$rc" -ne 0 ] || printf '%s' "$out" | grep -qi 'error\|denied\|cannot'; then
+		warn "device write failed ($tag): $(echo "$out" | tail -n 2)"
+		adb_sh "rm -f $DEV_TMP" >/dev/null
+		return 1
+	fi
+	adb_sh "rm -f $DEV_TMP" >/dev/null
+	return 0
+}
+
+read_back_verify() {
+	local expected="$1" tag="$2" got
+	adb_pull "$SN_PATH" "$WORK/readback.bin" || { warn "read-back pull failed ($tag)"; return 1; }
+	got=$(sn_state "$WORK/readback.bin") || return 1
+	if ! cmp -s "$WORK/readback.bin" "$expected"; then
+		warn "read-back verification FAILED ($tag); got $got"
+		return 1
+	fi
+	log "verified ($tag): $(echo "$got" | cut -d' ' -f1,2), sha256=$(echo "$got" | awk '{print $3}')"
+	return 0
+}
+
+rollback_to() {
+	local backup="$1" tag="$2"
+	warn "attempting automatic rollback from $tag"
+	if write_sn "$backup" "rollback" && read_back_verify "$backup" "rollback"; then
+		log "rollback succeeded; original file restored"
+		return 0
+	fi
+	echo "" >&2
+	echo "MANUAL RECOVERY REQUIRED:" >&2
+	echo "  adb -s $DEV push $backup $DEV_TMP" >&2
+	echo "  adb -s $DEV shell \"dd if=$DEV_TMP of=$SN_PATH bs=128 count=1 conv=notrunc; rm -f $DEV_TMP\"" >&2
+	return 1
+}
+
+# ---------- staged root task helpers ----------
+restore_gate() {
+	local gate
+	gate=$(cat "$GATE_ORIG" 2>/dev/null)
+	[ -n "$gate" ] || gate="1"
+	case "$gate" in 0|1) ;; *) gate="1" ;; esac
+	uci set "${CONF}.global.gate_on_ready=$gate" >/dev/null 2>&1 || :
+	uci commit "$CONF" >/dev/null 2>&1 || :
+	/etc/init.d/openwrt-psportal-jailbreak restart >/dev/null 2>&1 || :
+	rm -f "$GATE_ORIG"
+	log "jailbreak ready gate restored to $gate"
+}
+
+clean_dev_task() {
+	adb_sh "rm -f $ROOT_TASK_DEV $ROOT_RESULT_DEV $ROOT_LOG_DEV $ROOT_SRC_DEV $DEV_TMP" >/dev/null
+}
+
+open_jailbreak_gate() {
+	local cur
+	cur=$(uci_get "${CONF}.global.gate_on_ready")
+	[ -n "$cur" ] || cur="1"
+	echo "$cur" > "$GATE_ORIG"
+	uci set "${CONF}.global.gate_on_ready=0" >/dev/null 2>&1 || \
+		die "cannot set gate_on_ready=0"
+	uci commit "$CONF" >/dev/null 2>&1 || die "cannot commit UCI"
+	/etc/init.d/openwrt-psportal-jailbreak restart >/dev/null 2>&1 || \
+		die "cannot restart pspp_server to open the jailbreak page"
+}
+
+stage_root_task() {
+	local task_mode="$1" before_sha="$2" after_sha="$3" source_sha="$4" src_local="$5"
+	local gate_before
+	gate_before=$(uci_get "${CONF}.global.gate_on_ready")
+	[ "$gate_before" = "0" ] && \
+		die "gate_on_ready is already 0; a staged task may be pending (run --finish or --cancel)"
+
+	[ -f "$ROOT_TEMPLATE" ] || die "root task template missing: $ROOT_TEMPLATE"
+	python3 -c '
+import sys
+tpl = open(sys.argv[1], "rb").read()
+pairs = [(b"__MODE__", sys.argv[3]), (b"__EXPECT_BEFORE_SHA__", sys.argv[4]),
+         (b"__EXPECT_AFTER_SHA__", sys.argv[5]), (b"__SOURCE_SHA__", sys.argv[6])]
+for k, v in pairs:
+    tpl = tpl.replace(k, v.encode("ascii"))
+if b"__MODE__" in tpl or b"__EXPECT_" in tpl or b"__SOURCE_SHA__" in tpl:
+    sys.exit("template placeholder substitution failed")
+open(sys.argv[2], "wb").write(tpl)
+' "$ROOT_TEMPLATE" "$WORK/task.sh" "$task_mode" "$before_sha" "$after_sha" "$source_sha" || \
+		die "cannot render root task script"
+
+	adb_push "$WORK/task.sh" "$ROOT_TASK_DEV" || die "cannot stage root task on Portal"
+	adb_pull "$ROOT_TASK_DEV" "$WORK/task-check.sh" || die "cannot verify staged root task"
+	cmp -s "$WORK/task.sh" "$WORK/task-check.sh" || die "staged root task verification failed"
+
+	if [ "$task_mode" = "restore" ]; then
+		adb_push "$src_local" "$ROOT_SRC_DEV" || die "cannot stage restore source on Portal"
+		adb_pull "$ROOT_SRC_DEV" "$WORK/src-check.bin" || die "cannot verify staged restore source"
+		cmp -s "$src_local" "$WORK/src-check.bin" || die "staged restore source verification failed"
+	fi
+
+	# Remove any stale result from a previous task before opening the gate.
+	adb_sh "rm -f $ROOT_RESULT_DEV $ROOT_LOG_DEV" >/dev/null
+	open_jailbreak_gate
+
+	cat > "$PENDING" <<EOF
+MODE=$task_mode
+BEFORE_SHA=$before_sha
+AFTER_SHA=$after_sha
+SOURCE_SHA=$source_sha
+ROUTER_BACKUP=$ROUTER_BACKUP
+TS=$TS
+EOF
+
+	echo ""
+	echo "STAGED: prepared root task for --$task_mode (sha256 $before_sha -> $after_sha)"
+	echo "Action : tap 'Jailbreak' on the PS Portal once (or reboot it; ready gate is temporarily open)."
+	echo "        The bundled root hook executes the fixed 3-byte task and deletes itself automatically."
+	echo "Finish : psportal-region --finish verifies the result and restores gate_on_ready."
+	echo "Cancel : psportal-region --cancel aborts the staged task and restores gate_on_ready."
+}
+
+# ---------- read-only device inspection ----------
+IP=$(resolve_portal_ip "$portal_ip") || die "cannot resolve Portal IP (set portal_ip or portal_mac)"
+connect_device "$IP" || die "ADB 5555 not reachable on $IP (jailbreak the Portal first)"
+log "target: $DEV (portal_mac=${portal_mac:-unset})"
+
+UID_ON_DEV=$(adb_sh 'id -u')
+WRITABLE=$(adb_sh "test -w $SN_PATH && echo yes || echo no")
+SKU_PROP=$(adb_sh 'getprop ro.boot.sku.no')
+COUNTRY_CC=$(adb_sh 'cmd wifi get-country-code' 2>/dev/null)
+WLAN_MAC=$(adb_sh 'cat /sys/class/net/wlan0/address' 2>/dev/null)
+ANDROID_REL=$(adb_sh 'getprop ro.build.version.release' 2>/dev/null)
+
+if [ "$UID_ON_DEV" = "0" ] || [ "$WRITABLE" = "yes" ]; then
+	CAN_WRITE="yes"
+else
+	CAN_WRITE="no"
+fi
+
+adb_pull "$SN_PATH" "$WORK/sn.bin" || die "cannot read $SN_PATH from the Portal"
+STATE_LINE=$(sn_state "$WORK/sn.bin") || die "invalid .sn.bin snapshot"
+set -- $STATE_LINE
+STATE="$1"; CUR_SKU="$2"; CUR_SHA="$3"; CUR_SIZE="$4"
+[ "$CUR_SIZE" = "$SN_SIZE" ] || die "unexpected .sn.bin size: $CUR_SIZE bytes (expected 128)"
+
+REGION_ENABLED=$(uci_get "${CONF}.global.region_uc4")
+[ -n "$REGION_ENABLED" ] || REGION_ENABLED="0"
+
+DEV_BACKUP_PRESENT="no"
+DEV_BACKUP_SHA="-"
+if adb_pull "$DEV_BACKUP" "$WORK/dev-backup.bin"; then
+	BLINE=$(sn_state "$WORK/dev-backup.bin" 2>/dev/null) || BLINE=""
+	if [ -n "$BLINE" ]; then
+		set -- $BLINE
+		[ "$4" = "$SN_SIZE" ] && DEV_BACKUP_PRESENT="yes" && DEV_BACKUP_SHA="$3"
+	fi
+fi
+
+ROUTER_BACKUP_COUNT=0
+if [ -d "$ROUTER_BACKUP_DIR" ]; then
+	ROUTER_BACKUP_COUNT=$(find "$ROUTER_BACKUP_DIR" -maxdepth 1 -name '*.sn.bin' 2>/dev/null | wc -l | tr -d ' ')
+fi
+
+PENDING_SUMMARY="none"
+if [ -f "$PENDING" ]; then
+	PENDING_SUMMARY="$(grep '^MODE=' "$PENDING" | cut -d= -f2) (awaiting next jailbreak)"
+fi
+
+report() {
+	echo ""
+	echo "=== PS PORTAL REGION STATUS ==="
+	echo "region_uc4 switch : $REGION_ENABLED (manual --apply only; 0=disabled)"
+	echo "ADB target        : $DEV"
+	echo "Portal MAC        : ${portal_mac:-unset} (wlan0: ${WLAN_MAC:-unknown})"
+	echo "Android / SKU prop: ${ANDROID_REL:-?} / ${SKU_PROP:-?}"
+	echo "Wi-Fi country     : ${COUNTRY_CC:-unknown}"
+	echo "ADB uid / writable: $UID_ON_DEV / $CAN_WRITE (test -w: $WRITABLE)"
+	echo ".sn.bin           : $SN_PATH ($CUR_SIZE bytes)"
+	echo "SKU state         : $STATE ($CUR_SKU), sha256=$CUR_SHA"
+	echo "Device backup     : $DEV_BACKUP_PRESENT ($DEV_BACKUP)"
+	echo "Router backups    : $ROUTER_BACKUP_COUNT file(s) in $ROUTER_BACKUP_DIR"
+	echo "Pending root task : $PENDING_SUMMARY"
+}
+
+case "$MODE" in
+	--status)
+		report
+		exit 0
+		;;
+	--dry-run)
+		[ "$REGION_ENABLED" = "1" ] || \
+			die "region_uc4 is 0; enable and Save & Apply before previewing/applying"
+		[ "$ANDROID_REL" != "8.0.0" ] || \
+			warn "FW 8.0.0 (Android 15) does not trust the bundled boot chain; verify root access independently"
+		build_patched "$WORK/sn.bin" "$WORK/patched.bin" || die "cannot construct target snapshot"
+		report
+		echo ""
+		echo "=== DRY-RUN PREVIEW (no device writes) ==="
+		echo "Offset 0x43-0x45 : $(dd if="$WORK/sn.bin" bs=1 skip=67 count=3 2>/dev/null) -> $TARGET_SKU"
+		echo "Other 125 bytes  : unchanged (verified byte-for-byte)"
+		echo "Target sha256    : $(sha "$WORK/patched.bin")"
+		case "$STATE" in
+			ORIGINAL) echo "Action           : --apply would patch JPN -> UC4, then reboot Portal" ;;
+			PATCHED)  echo "Action           : --apply would SKIP (already UC4)" ;;
+			*)        echo "Action           : --apply would REFUSE (unknown region identifier)" ;;
+		esac
+		echo "Backups          : device $DEV_BACKUP_PRESENT, router $ROUTER_BACKUP_COUNT"
+		echo "Reminder         : restore JPN with --restore before any official firmware update"
+		exit 0
+		;;
+	--cancel)
+		if [ ! -f "$PENDING" ]; then
+			log "no staged root task to cancel"
+			clean_dev_task
+			exit 0
+		fi
+		clean_dev_task
+		rm -f "$PENDING"
+		restore_gate
+		log "staged root task cancelled"
+		exit 0
+		;;
+	--finish)
+		[ -f "$PENDING" ] || { report; log "no staged root task pending"; exit 0; }
+		. "$PENDING"
+		RESULT_VAL=""
+		if adb_pull "$ROOT_RESULT_DEV" "$WORK/result.txt"; then
+			RESULT_VAL=$(cat "$WORK/result.txt" 2>/dev/null | tr -d '\r\n ')
+		fi
+		if [ "$RESULT_VAL" != "OK" ] && [ "$RESULT_VAL" != "FAIL" ]; then
+			echo "PENDING: root task has not executed yet (result=$RESULT_VAL)."
+			echo "Tap 'Jailbreak' on the PS Portal once, or reboot it to trigger the chain automatically."
+			exit 0
+		fi
+		adb_pull "$ROOT_LOG_DEV" "$WORK/task.log" >/dev/null 2>&1 || :
+		LOG_TEXT=$(cat "$WORK/task.log" 2>/dev/null | head -20)
+		adb_pull "$SN_PATH" "$WORK/final.bin" || die "cannot read .sn.bin for final verification"
+		if [ "$RESULT_VAL" = "OK" ]; then
+			FINAL_SHA=$(sha "$WORK/final.bin")
+			VERIFY=$(python3 -c '
+import hashlib, sys
+cur = open(sys.argv[1], "rb").read()
+before = open(sys.argv[2], "rb").read()
+after_sha, mode = sys.argv[3], sys.argv[4]
+diff = [i for i in range(128) if cur[i] != before[i]]
+sku = cur[0x43:0x46]
+ok = (len(cur) == 128 and diff == [0x43, 0x44, 0x45]
+      and hashlib.sha256(cur).hexdigest() == after_sha
+      and (sku == b"UC4" if mode == "apply" else sku == b"JPN"))
+print("yes" if ok else "no", [hex(i) for i in diff], sku.decode("ascii", "replace"))
+' "$WORK/final.bin" "$ROUTER_BACKUP" "$AFTER_SHA" "$MODE" 2>/dev/null) || VERIFY="no"
+			set -- $VERIFY
+			if [ "$1" != "yes" ]; then
+				RESULT_VAL="FAIL"
+				log "final verification FAILED: diff=$2 sku=$3"
+			else
+				TS_DONE=$(date +%Y%m%d-%H%M%S)
+				MAC_TAG=$(echo "${portal_mac:-unknown}" | tr ':' '-')
+				cp -p "$WORK/final.bin" "$ROUTER_BACKUP_DIR/${MAC_TAG}-${TS_DONE}-${MODE}-done.sn.bin" 2>/dev/null || :
+			fi
+		fi
+		clean_dev_task
+		rm -f "$PENDING"
+		restore_gate
+		echo ""
+		if [ "$RESULT_VAL" = "OK" ]; then
+			echo "COMPLETE: --$MODE verified (only 0x43-0x45 changed, sha256=$FINAL_SHA)"
+			[ -n "$LOG_TEXT" ] && echo "$LOG_TEXT"
+			if [ "$MODE" = "apply" ]; then
+				echo "Next: reboot the PS Portal once for Wi-Fi country code US (149-165) to take effect."
+			else
+				echo "Next: reboot the PS Portal once for Wi-Fi country code JP to take effect."
+			fi
+			exit 0
+		fi
+		echo "FAILED: staged --$MODE task reported failure; .sn.bin was rolled back by the root task."
+		[ -n "$LOG_TEXT" ] && echo "$LOG_TEXT"
+		die "check the log above and run psportal-region --status"
+		;;
+esac
+
+if [ "$MODE" = "--restore" ]; then
+	if [ "$STATE" = "ORIGINAL" ] && [ "$CUR_SKU" = "$ORIG_SKU" ]; then
+		report
+		log "already $ORIG_SKU; no restore needed"
+		exit 0
+	fi
+	# Prefer the on-device original backup, else the newest router-side JPN backup.
+	if [ "$DEV_BACKUP_PRESENT" = "yes" ]; then
+		RESTORE_SRC="$WORK/dev-backup.bin"
+		RESTORE_TAG="device backup"
+	else
+		RESTORE_SRC=""
+		for f in $(ls -1t "$ROUTER_BACKUP_DIR"/*.sn.bin 2>/dev/null); do
+			rl=$(sn_state "$f" 2>/dev/null) || continue
+			set -- $rl
+			if [ "$1" = "ORIGINAL" ] && [ "$4" = "$SN_SIZE" ]; then
+				RESTORE_SRC="$f"
+				break
+			fi
+		done
+		[ -n "$RESTORE_SRC" ] || die "no verified $ORIG_SKU backup found (device or $ROUTER_BACKUP_DIR)"
+		RESTORE_TAG="router backup $(basename "$RESTORE_SRC")"
+	fi
+	report
+	log "restoring from $RESTORE_TAG"
+
+	if [ "$CAN_WRITE" != "yes" ]; then
+		mkdir -p "$ROUTER_BACKUP_DIR" 2>/dev/null || die "cannot create $ROUTER_BACKUP_DIR"
+		TS=$(date +%Y%m%d-%H%M%S)
+		MAC_TAG=$(echo "${portal_mac:-unknown}" | tr ':' '-')
+		ROUTER_BACKUP="$ROUTER_BACKUP_DIR/${MAC_TAG}-${TS}-before-restore.sn.bin"
+		cp -p "$WORK/sn.bin" "$ROUTER_BACKUP" 2>/dev/null || die "router-side backup failed; no task staged"
+		[ "$(sha "$ROUTER_BACKUP")" = "$CUR_SHA" ] || die "router-side backup SHA256 mismatch; no task staged"
+		if [ "$DEV_BACKUP_PRESENT" != "yes" ]; then
+			adb_sh "cp $SN_PATH $DEV_BACKUP" >/dev/null
+			adb_pull "$DEV_BACKUP" "$WORK/dev-backup-check.bin" || die "device backup failed; no task staged"
+			cmp -s "$WORK/dev-backup-check.bin" "$WORK/sn.bin" || die "device backup verification failed; no task staged"
+			log "device backup created and verified: $DEV_BACKUP"
+		fi
+		stage_root_task "restore" "$CUR_SHA" "$(sha "$RESTORE_SRC")" "$(sha "$RESTORE_SRC")" "$RESTORE_SRC"
+		exit 0
+	fi
+
+	if ! write_sn "$RESTORE_SRC" "restore" || ! read_back_verify "$RESTORE_SRC" "restore"; then
+		rollback_to "$WORK/sn.bin" "pre-restore snapshot" || exit 1
+		die "restore failed; rolled back to previous state"
+	fi
+	log "restore complete; reboot the Portal for Wi-Fi country code to take effect"
+	exit 0
+fi
+
+# ---------- --apply ----------
+[ "$REGION_ENABLED" = "1" ] || \
+	die "region_uc4 is 0; enable it in LuCI and click Save & Apply before running --apply"
+[ "$ANDROID_REL" != "8.0.0" ] || \
+	warn "FW 8.0.0 (Android 15) does not trust the bundled boot chain; proceeding only on explicit user request"
+
+case "$STATE" in
+	PATCHED)
+		report
+		log "already patched to $TARGET_SKU; skipping (no repeated write)"
+		exit 0
+		;;
+	UNKNOWN)
+		report
+		die "unexpected region identifier '$CUR_SKU'; refusing to modify .sn.bin"
+		;;
+esac
+
+build_patched "$WORK/sn.bin" "$WORK/patched.bin" || die "cannot construct target snapshot"
+report
+echo ""
+log "applying JPN -> $TARGET_SKU at offset 0x43-0x45 (125 other bytes unchanged)"
+
+# Double-ended backup before any write, each verified by SHA256.
+if [ "$DEV_BACKUP_PRESENT" = "yes" ]; then
+	if ! cmp -s "$WORK/dev-backup.bin" "$WORK/sn.bin"; then
+		die "existing device backup differs from current .sn.bin; refusing to overwrite backup"
+	fi
+	log "device backup already present and matches current file ($DEV_BACKUP_SHA)"
+else
+	adb_sh "cp $SN_PATH $DEV_BACKUP" >/dev/null
+	if ! adb_pull "$DEV_BACKUP" "$WORK/dev-backup-check.bin"; then
+		die "device-side backup failed; no write performed"
+	fi
+	if ! cmp -s "$WORK/dev-backup-check.bin" "$WORK/sn.bin"; then
+		die "device-side backup verification failed; no write performed"
+	fi
+	log "device backup created and verified: $DEV_BACKUP"
+fi
+
+mkdir -p "$ROUTER_BACKUP_DIR" 2>/dev/null || die "cannot create $ROUTER_BACKUP_DIR"
+TS=$(date +%Y%m%d-%H%M%S)
+MAC_TAG=$(echo "${portal_mac:-unknown}" | tr ':' '-')
+ROUTER_BACKUP="$ROUTER_BACKUP_DIR/${MAC_TAG}-${TS}.sn.bin"
+cp -p "$WORK/sn.bin" "$ROUTER_BACKUP" 2>/dev/null || die "router-side backup failed; no write performed"
+[ "$(sha "$ROUTER_BACKUP")" = "$CUR_SHA" ] || die "router-side backup SHA256 mismatch; no write performed"
+log "router backup created and verified: $ROUTER_BACKUP"
+
+if [ "$CAN_WRITE" != "yes" ]; then
+	stage_root_task "apply" "$CUR_SHA" "$(sha "$WORK/patched.bin")" "-" "$WORK/patched.bin"
+	exit 0
+fi
+
+if ! write_sn "$WORK/patched.bin" "apply"; then
+	rollback_to "$ROUTER_BACKUP" "router backup" || exit 1
+	die "patch failed; rolled back to original $ORIG_SKU"
+fi
+if ! read_back_verify "$WORK/patched.bin" "apply"; then
+	rollback_to "$ROUTER_BACKUP" "router backup" || exit 1
+	die "post-write verification failed; rolled back to original $ORIG_SKU"
+fi
+
+log "patch succeeded (JPN -> $TARGET_SKU)"
+echo ""
+echo "Next steps:"
+echo "  1. Reboot the PS Portal for Wi-Fi country code US (149-165 channels) to take effect."
+echo "  2. Before any official firmware update, run: psportal-region --restore (then reboot)."
+echo "  3. Zero-risk alternative: set the main router's 5 GHz channel to 36/40/44/48."
+exit 0

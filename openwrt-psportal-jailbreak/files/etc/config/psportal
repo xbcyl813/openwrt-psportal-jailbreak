@@ -145,3 +145,13 @@ config global 'global'
 	# exploit page. A Portal reboot drops ADB 5555 and automatically re-enables
 	# the exploit page so the chain can be run again.
 	option gate_on_ready '1'
+
+	# region_uc4=1: ENABLE ONLY MANUALLY. Permits `psportal-region --apply` to
+	# patch the 3-byte SKU in /mnt/vendor/persist/.sn.bin from JPN to UC4
+	# (Wi-Fi country JP -> US, enabling domestic 149-165 channels on a JPN
+	# Portal). Off by default and never triggered automatically; --apply still
+	# requires explicit user action, makes double-ended verified backups, skips
+	# an already patched file, verifies all 125 other bytes and can roll back.
+	# Restore JPN via `psportal-region --restore` before official firmware updates.
+	option region_uc4 '0'
+	option region_backup_dir '/etc/psportal/region-backup'

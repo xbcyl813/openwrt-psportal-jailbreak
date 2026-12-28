@@ -240,5 +240,17 @@ check "APK delivery token available" "/usr/bin/psportal-deliver-apk --token >/de
 check "Same-origin APK delivery CGI installed" "[ -x /www/cgi-bin/psportal-deliver ]"
 
 echo ""
+echo "=== REGION CODE (OPTIONAL, MANUAL ONLY) ==="
+region_uc4=$(uci -q get "${CONF}.global.region_uc4" 2>/dev/null || :)
+[ -n "$region_uc4" ] || region_uc4="0"
+echo "[INFO] region_uc4 switch: $region_uc4 (manual --apply only; never auto-applied)"
+if [ -x /usr/bin/psportal-region ]; then
+	echo "[INFO] psportal-region helper installed"
+	/usr/bin/psportal-region --status 2>/dev/null | grep -E '^(SKU state|Device backup|Router backups)' || :
+else
+	echo "[INFO] psportal-region helper not installed"
+fi
+
+echo ""
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

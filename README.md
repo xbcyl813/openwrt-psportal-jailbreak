@@ -3,7 +3,7 @@
 > 把 [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) 的 PlayStation Portal 临时 Root 方案搬进 OpenWrt 路由器：无需 ESP32-C3 / Windows 热点，不创建 WiFi/SSID，只隔离 Portal 的 DNS/NTP，并按 MAC 控制其 WAN 访问。
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.1](https://img.shields.io/badge/release-v0.1.1-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.1)
+[![Release v0.1.2](https://img.shields.io/badge/release-v0.1.2-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.2)
 
 支持 **OpenWrt 24.10.5（opkg / `.ipk`）** 与 **25.12.7（apk / `.apk`）**，含独立简体中文语言包 `luci-i18n-psportal-jailbreak-zh-cn`。上游资产同步记录见 [`UPSTREAM.json`](UPSTREAM.json)。
 
@@ -11,7 +11,7 @@
 
 ## 功能概览
 
-- **单设备、双 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则。
+- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具。
 - **双链自动选择**：`auto_chain=1` 根据 Portal 更新检查返回的 product ID 自动分发 5.x 的 `www/` 链或 6.x / 7.3.0 的 `www-fw73/` 链；也可 `auto_chain=0` 固定单一链。
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
@@ -118,6 +118,7 @@ psportal-check
 
 - **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、运行资产上传、APK 投递与服务自检。
 - **「详细阻断规则」Tab**：上节列出的全部域名/IP 列表与防绕过开关，随 `net_mode` 自动灰显并显示当前生效范围。
+- **「区域码与信道（可选）」Tab**：默认关闭的 `region_uc4` 开关与状态/预览/应用/恢复工具，见下节。
 
 ### 主要 UCI 选项（`/etc/config/psportal`）
 
@@ -126,6 +127,7 @@ psportal-check
 - 规则列表：`trigger_domain`、`blocked_domain`、`doh_domain`、`doh_ip`、`block_ip`
 - 链路与资产：`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`gate_on_ready`
 - 后处理：`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`
+- 区域码（默认 `0`）：`region_uc4`、`region_backup_dir`（默认 `/etc/psportal/region-backup`）
 
 追加硬编码 Sony CDN IP 的示例（用主 LAN DNS 查询当前官方解析结果，按需加入后重跑 `psportal-setup`）：
 
@@ -134,6 +136,21 @@ nslookup dwc.dl.playstation.net 192.168.10.1
 uci add_list psportal.global.block_ip='<官方 IP 或 CIDR>'
 uci commit psportal && psportal-setup
 ```
+
+---
+
+## 区域码与 5GHz 信道（可选、手动）
+
+日版 PS Portal 的 Wi-Fi 国家码由 `/mnt/vendor/persist/.sn.bin` 偏移 `0x43–0x45` 的 3 字节区域标识决定（`JPN → JP`，锁定 36–48/DFS）。按阿西西提供的字典改为 `UC4 → US` 后支持国内 149–165 信道，需重启生效。此功能为**实验性、默认关闭、绝不自动触发**：
+
+1. LuCI「区域码与信道（可选）」Tab 中开启 `region_uc4` 并保存，此操作只解锁手动按钮，不改设备；
+2. 点击「查看状态」或「预览改动」做只读检查；
+3. 手动点击「应用 UC4 修改」并确认后，`psportal-region --apply` 才执行：核对目标设备 → 三态幂等判定（已是 `UC4` 直接跳过，未知值拒绝）→ 双端 SHA256 校验备份 → 生成仅允许改写 `0x43–0x45` 的固定 root 任务并临时打开越狱页。在 Portal 上点一次「越狱」（或重启自动触发），内置 `rc.sh` root 钩子执行该任务并删除自身，页面/命令随后自动复验「仅 3 字节变化、其余 125 字节不变」并恢复就绪门控；失败由 root 任务自动回滚；
+4. 随时可用「恢复原始 JPN」或 `psportal-region --restore` 还原（同样在下一次越狱经 root 钩子执行）。**官方系统升级前务必先恢复 `JPN` 再升级**。`--cancel` 可撤销待执行任务，`--finish` 可手动触发复验收尾。
+
+`.sn.bin` 位于 persist 分区（`/dev/block/mmcblk0p38` → `/mnt/vendor/persist`），改后重启即持久生效，正常重启/断电不会回退；但官方系统升级或恢复出厂设置前仍应先还原 `JPN`。LuCI 按钮通过 rpcd ACL 白名单调用 `psportal-region`，无需手工注入或 root shell。`psportal-check` 只以 `[INFO]` 打印区域状态，不影响 `PASS/FAIL` 计数。
+
+风险：涉及保修、地区法规与 PSN 账号，且依赖当前越狱的 ADB 通道。零风险替代是把主路由 5GHz 信道固定在 36/40/44/48。
 
 ---
 
@@ -161,6 +178,7 @@ flowchart LR
 | `psportal-postroot --watch` | 等待临时 Root 后经 ADB 自动安装已启用的应用 |
 | `psportal-sharekey-guard` | 路由器侧保活设备端 Share 键监听 |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | 经 stdin 向 Portal 投递并安装 APK（`--token` 打印本地令牌） |
+| `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | 可选区域码工具（默认关闭；`--apply` 需先设 `region_uc4=1`；应用/恢复借内置 root 钩子在下一次越狱执行） |
 | `psportal-check` | 模式自适应自检，失败返回非 0 |
 | `logread -f` / `tail -f /tmp/psportal/access.log` | 实时日志与访问记录 |
 
