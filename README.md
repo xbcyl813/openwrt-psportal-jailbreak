@@ -13,7 +13,7 @@
 
 ## 功能概览
 
-- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具，「TLS 证书续期」Tab 提供本地自动/手动续签。
+- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具，「TLS 证书续期」Tab 提供本地自动/手动续签，「运行时资产」Tab 集中管理运行时资产状态与上传。
 - **双链自动选择**：`auto_chain=1` 根据 Portal 更新检查返回的 product ID 自动分发 5.x 的 `www/` 链或 6.x / 7.3.0 的 `www-fw73/` 链；也可 `auto_chain=0` 固定单一链。
 - **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
@@ -119,9 +119,11 @@ psportal-check
 
 ## 界面与配置
 
-- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、运行资产上传、APK 投递与服务自检。
+- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、APK 投递与服务自检。
 - **「详细阻断规则」Tab**：上节列出的全部域名/IP 列表与防绕过开关，随 `net_mode` 自动灰显并显示当前生效范围。
 - **「区域码与信道（可选）」Tab**：默认关闭的 `region_uc4` 开关与状态/预览/应用/恢复工具，见下节。
+- **「TLS 证书续期」Tab**：自动续签开关与阈值、签发链安装及手动续签工具，见下节。
+- **「运行时资产」Tab**：查看 ADB 密钥对、TLS 叶证书/私钥、Vulcan Launcher APK 与可选 Portal Console APK 的资产状态（可刷新），并从本机选择上传运行时资产；文件以正确权限落盘并自动刷新 payload 公钥。
 
 ### 主要 UCI 选项（`/etc/config/psportal`）
 

@@ -171,6 +171,9 @@ msgstr "设置已成功应用。"
 msgid "Configuration command failed: "
 msgstr "配置命令执行失败："
 
+msgid "Runtime Asset Status"
+msgstr "运行时资产状态"
+
 msgid "Runtime Assets"
 msgstr "运行时资产"
 

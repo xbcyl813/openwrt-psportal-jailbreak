@@ -621,6 +621,7 @@ return view.extend({
 		s.tab('network', _('Detailed Blocking Rules'));
 		s.tab('region', _('Region Code (Optional)'));
 		s.tab('cert', _('TLS Certificate Renewal'));
+		s.tab('assets', _('Runtime Assets'));
 		s.selected_tab = 'general';
 
 		o = s.taboption('general', form.DummyValue, '_status', _('Environment Status'));
@@ -875,7 +876,7 @@ return view.extend({
 			'server.pem': _('TLS certificate chain (server.pem)')
 		};
 
-		o = s.taboption('general', form.DummyValue, '_assets_status', _('Runtime Assets'));
+		o = s.taboption('assets', form.DummyValue, '_assets_status', _('Runtime Asset Status'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			var rows = '';
@@ -892,10 +893,15 @@ return view.extend({
 					'<span data-asset-status="' + entry.name + '">' + status + '</span></div>';
 			}
 			return '<div id="psportal-assets-box" style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
-				rows + '</div>';
+				rows +
+				'<div style="text-align:right; margin-top:6px;">' +
+				'<button type="button" class="btn cbi-button-neutral" id="psportal-assets-refresh-btn" style="padding:2px 8px; font-size:12px;">' +
+				_('Refresh') + '</button>' +
+				'</div>' +
+				'</div>';
 		};
 
-		o = s.taboption('general', form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
+		o = s.taboption('assets', form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
 			_('Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -1097,6 +1103,13 @@ return view.extend({
 			node.addEventListener('change', function() {
 				setTimeout(refreshState, 0);
 			});
+			var assetsRefreshBtn = node.querySelector('#psportal-assets-refresh-btn');
+			if (assetsRefreshBtn) {
+				assetsRefreshBtn.addEventListener('click', function(ev) {
+					ev.preventDefault();
+					return self.refreshAssetStatus(node);
+				});
+			}
 			var uploadBtn = node.querySelector('#psportal-assets-upload-btn');
 			if (uploadBtn) {
 				uploadBtn.addEventListener('click', function(ev) {

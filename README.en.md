@@ -13,7 +13,7 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 
 ## Features
 
-- **Single-device, multi-tab management**: LuCI "Network → PS Portal Jailbreak". A Portal MAC is required before enabling (installed with `enabled=0`). The main page handles enabling and network isolation mode; the "Detailed Blocking Rules" tab manages all domain/IP rules; the optional "Region Code & Channels" tab provides a default-off tool for changing the Japanese SKU to the US region; the "TLS Certificate Renewal" tab provides local automatic/manual renewal.
+- **Single-device, multi-tab management**: LuCI "Network → PS Portal Jailbreak". A Portal MAC is required before enabling (installed with `enabled=0`). The main page handles enabling and network isolation mode; the "Detailed Blocking Rules" tab manages all domain/IP rules; the optional "Region Code & Channels" tab provides a default-off tool for changing the Japanese SKU to the US region; the "TLS Certificate Renewal" tab provides local automatic/manual renewal; the "Runtime Assets" tab centralizes runtime asset status and uploads.
 - **Automatic dual-chain selection**: with `auto_chain=1`, the product ID returned by the Portal's update check selects either the 5.x `www/` chain or the 6.x / 7.3.0 `www-fw73/` chain; set `auto_chain=0` to pin one chain.
 - **Precise isolation without disrupting the LAN**: adds a same-subnet alias `spoof_ip` on `br-lan` and uses DHCP tag `pspp_tag` to send option 6 (DNS) / 42 (NTP) only to the Portal MAC. The main `dnsmasq` and `uHTTPd` are narrowed by listening IP only (**never stopped**), so other LAN devices and LuCI remain unaffected.
 - **Coexistence with `luci-app-switch2-block`**: init order `S95switch2-block` → `S96openwrt-psportal-jailbreak`; `spoof_ip` automatically avoids the other plugin's address, and shared service narrowing settings are not overwritten.
@@ -119,9 +119,11 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 
 ## UI and Configuration
 
-- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, runtime asset upload, APK delivery and self-test.
+- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, APK delivery and self-test.
 - **"Detailed Blocking Rules" tab**: all domain/IP lists and anti-bypass switches from the section above, automatically greyed out according to `net_mode` with an indication of the active scope.
 - **"Region Code & Channels (Optional)" tab**: the default-off `region_uc4` switch and status/preview/apply/restore tools, described below.
+- **"TLS Certificate Renewal" tab**: auto-renew switch and threshold, signing chain installation and manual renewal tools, described below.
+- **"Runtime Assets" tab**: view the status (with refresh) of the ADB key pair, TLS leaf certificate/key, Vulcan Launcher APK and optional Portal Console APK, and upload selected runtime assets from your computer; files are installed with correct permissions and the payload public key is refreshed automatically.
 
 ### Key UCI options (`/etc/config/psportal`)
 
