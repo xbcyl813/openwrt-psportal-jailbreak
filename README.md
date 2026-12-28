@@ -119,7 +119,7 @@ psportal-check
 
 ## 界面与配置
 
-- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、APK 投递与服务自检。
+- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、环境状态中的运行时资产检查、APK 投递与服务自检。
 - **「详细阻断规则」Tab**：上节列出的全部域名/IP 列表与防绕过开关，随 `net_mode` 自动灰显并显示当前生效范围。
 - **「区域码与信道（可选）」Tab**：默认关闭的 `region_uc4` 开关与状态/预览/应用/恢复工具，见下节。
 - **「TLS 证书续期」Tab**：自动续签开关与阈值、签发链安装及手动续签工具，见下节。

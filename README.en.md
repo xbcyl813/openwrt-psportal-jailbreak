@@ -119,7 +119,7 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 
 ## UI and Configuration
 
-- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, APK delivery and self-test.
+- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, runtime asset check in the environment status, APK delivery and self-test.
 - **"Detailed Blocking Rules" tab**: all domain/IP lists and anti-bypass switches from the section above, automatically greyed out according to `net_mode` with an indication of the active scope.
 - **"Region Code & Channels (Optional)" tab**: the default-off `region_uc4` switch and status/preview/apply/restore tools, described below.
 - **"TLS Certificate Renewal" tab**: auto-renew switch and threshold, signing chain installation and manual renewal tools, described below.

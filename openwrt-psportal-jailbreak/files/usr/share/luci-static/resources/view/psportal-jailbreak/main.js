@@ -407,17 +407,43 @@ return view.extend({
 		return Promise.reject(new Error(message));
 	},
 
+	assetSummaryHtml: function(results) {
+		var required = 0, installed = 0, missing = [];
+		for (var i = 0; i < results.length; i++) {
+			var r = results[i];
+			if (r.entry.optional) continue;
+			required++;
+			if (r.st && r.st.size != null) {
+				installed++;
+			} else {
+				missing.push(r.entry.name);
+			}
+		}
+		var html = _('%d/%d installed').format(installed, required);
+		if (missing.length) {
+			return html + ' — <span style="color:#d9534f; font-weight:bold;">' +
+				_('missing: %s').format(missing.join(', ')) + '</span>';
+		}
+		return '<span style="color:#2e7d32; font-weight:bold;">' + html + '</span>';
+	},
+
 	refreshAssetStatus: function(box) {
 		if (!box) return Promise.resolve();
+		var self = this;
 		return Promise.all(ASSET_FILES.map(function(entry) {
 			return L.resolveDefault(fs.stat('/usr/share/psportal/' + entry.name), null).then(function(st) {
-				var el = box.querySelector('[data-asset-status="' + entry.name + '"]');
-				if (!el) return;
-				if (st && st.size != null) {
-					el.textContent = _('Installed (%s bytes)').format(String(st.size));
+				return { entry: entry, st: st };
+			});
+		})).then(function(results) {
+			for (var i = 0; i < results.length; i++) {
+				var r = results[i];
+				var el = box.querySelector('[data-asset-status="' + r.entry.name + '"]');
+				if (!el) continue;
+				if (r.st && r.st.size != null) {
+					el.textContent = _('Installed (%s bytes)').format(String(r.st.size));
 					el.style.color = '#2e7d32';
 					el.style.fontWeight = 'bold';
-				} else if (entry.optional) {
+				} else if (r.entry.optional) {
 					el.textContent = _('Not installed (optional)');
 					el.style.color = '#667085';
 					el.style.fontWeight = 'normal';
@@ -426,8 +452,11 @@ return view.extend({
 					el.style.color = '#d9534f';
 					el.style.fontWeight = 'bold';
 				}
-			});
-		}));
+			}
+			var sum = box.querySelector('#psportal-assets-summary');
+			if (sum) sum.innerHTML = self.assetSummaryHtml(results);
+			return results;
+		});
 	},
 
 	refreshPortalStatus: function(box) {
@@ -633,10 +662,14 @@ return view.extend({
 			var sw2Html = sw2Enabled === '1'
 				? '<span style="color:#5cb85c; font-weight:bold;">' + _('enabled') + '</span> (spoof_ip=' + (sw2Ip || '-') + ')'
 				: '<span style="color:#888888;">' + _('disabled') + '</span>';
+			var assetResults = ASSET_FILES.map(function(entry, i) {
+				return { entry: entry, st: assetStats[i] };
+			});
 			return '<div style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
 				_('Firewall:') + ' ' + fwHtml + '<br/>' +
 				_('Switch 2 Blocker coexistence:') + ' ' + sw2Html + '<br/>' +
-				_('PS Portal status:') + ' <span id="psportal-jailbreak-status">' + _('Reading...') + '</span>' +
+				_('PS Portal status:') + ' <span id="psportal-jailbreak-status">' + _('Reading...') + '</span><br/>' +
+				_('Runtime assets:') + ' <span id="psportal-assets-summary">' + self.assetSummaryHtml(assetResults) + '</span>' +
 				'</div>';
 		};
 
