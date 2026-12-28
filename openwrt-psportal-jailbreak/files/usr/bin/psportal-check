@@ -51,6 +51,9 @@ else
 	FAIL=$((FAIL + 1))
 fi
 
+check "openssl CLI available for local TLS renewal" \
+	'command -v openssl >/dev/null 2>&1 && openssl version >/dev/null 2>&1'
+
 if [ "$enabled" != "1" ] || [ -z "$spoof_ip" ]; then
 	echo ""
 	echo "Not enabled. Configure first: psportal-setup --mac XX:XX:XX:XX:XX:XX"

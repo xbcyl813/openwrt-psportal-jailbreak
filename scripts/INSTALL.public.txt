@@ -6,11 +6,11 @@ private keys (adbkey, leaf_key.pem), launcher APKs and prebuilt private assets.
 
 Install on the router (as root):
   1. sh install.sh
-     Automatically checks all dependencies (python3, python3-openssl, uci,
-     dnsmasq, uhttpd, luci-base, firewall4/firewall, adb, ...) via
-     psportal-deps and installs any missing ones BEFORE installing the
-     packages in this ZIP. Use 'sh install.sh --check' to inspect
-     dependencies without installing anything.
+     Automatically checks all dependencies (python3, python3-openssl,
+     openssl-util / openssl CLI, uci, dnsmasq, uhttpd, luci-base,
+     firewall4/firewall, adb, ...) via psportal-deps and installs any missing
+     ones BEFORE installing the packages in this ZIP. Use 'sh install.sh
+     --check' to inspect dependencies without installing anything.
   2. Supply private assets (see below), then run /usr/bin/psportal-setup.
 
 Private assets are NOT included in this public release:
@@ -20,7 +20,7 @@ Private assets are NOT included in this public release:
   - files/usr/share/psportal/psportal-console.apk (optional)
 Stage them with: /usr/bin/psportal-assets --dir DIR
 Then inject the matching ADB public key into both exploit payloads and run
-/usr/bin/psportal-check for a 29-item self-test.
+/usr/bin/psportal-check for a 40-item self-test.
 
 Network topology: Ethernet soft-router + external AP, no WiFi/SSID; only the
 PS Portal's DNS/NTP is isolated and its WAN access is blocked by MAC.

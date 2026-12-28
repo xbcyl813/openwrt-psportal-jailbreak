@@ -79,6 +79,18 @@ def cmd_deps(root: Path) -> None:
     else:
         print("[OK] all Makefile DEPENDS are covered by psportal-deps")
 
+    # psportal-cert (local TLS leaf renewal) shells out to the openssl CLI, so
+    # both the preinstall auto-heal script and psportal-check must verify it.
+    check_script = root / "openwrt-psportal-jailbreak/files/usr/bin/psportal-check"
+    if not check_script.is_file():
+        fail("psportal-check missing")
+    check_text = check_script.read_text(encoding="utf-8")
+    if "openssl CLI" not in check_text or "openssl version" not in check_text:
+        fail("psportal-check does not verify openssl CLI for local TLS renewal")
+    if "openssl version" not in text:
+        fail("preinstall/psportal-deps does not re-verify openssl CLI after install")
+    print("[OK] openssl CLI runtime check covered by psportal-deps and psportal-check")
+
     print("Makefile DEPENDS: " + ", ".join(deps))
     print("DEPENDENCY_GUARD PASSED")
 

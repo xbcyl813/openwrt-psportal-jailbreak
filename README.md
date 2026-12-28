@@ -74,10 +74,10 @@
 
 | 包 | 依赖 |
 |---|---|
-| `openwrt-psportal-jailbreak` | `python3`, `python3-openssl`, `uci`, `dnsmasq`, `uhttpd`, `luci-base` |
+| `openwrt-psportal-jailbreak` | `python3`, `python3-openssl`, `openssl-util`, `uci`, `dnsmasq`, `uhttpd`, `luci-base` |
 | `luci-i18n-psportal-jailbreak-zh-cn` | `openwrt-psportal-jailbreak`, `luci-base` |
 
-依赖检查与自动补足位于插件包外 [`preinstall/psportal-deps`](preinstall/psportal-deps)，额外覆盖 `adb`、`firewall4`（24.10，fw4/nftables）或 `firewall`（fw3/iptables）、Python SSL 模块（25.12 `py3-openssl` 别名）及运行时命令 `uci`/`flock`/`ip`/`adb` 与三个 init 脚本。`install.sh` 自动识别 `opkg` / `apk`，先安装缺失依赖再装 zip 内的包。
+依赖检查与自动补足位于插件包外 [`preinstall/psportal-deps`](preinstall/psportal-deps)，额外覆盖 `adb`、`firewall4`（24.10，fw4/nftables）或 `firewall`（fw3/iptables）、Python SSL 模块（25.12 `py3-openssl` 别名）、本地证书续签所需的 `openssl-util` / `openssl` CLI，以及运行时命令 `uci`/`flock`/`ip`/`adb`/`openssl` 与三个 init 脚本；补足后再次复核 Python SSL 模块和 `openssl` CLI 可用。`install.sh` 自动识别 `opkg` / `apk`，先安装缺失依赖再装 zip 内的包。`psportal-check` 在 RUNTIME 段检查 `openssl` CLI（需 `openssl-util`），SSL 模块或 `openssl` CLI 缺失都会计入 `FAIL`。
 
 在路由器上解压后以 root 执行：
 

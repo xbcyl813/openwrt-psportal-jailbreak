@@ -74,10 +74,10 @@ Hard package dependencies (`Makefile DEPENDS`):
 
 | Package | Dependencies |
 |---|---|
-| `openwrt-psportal-jailbreak` | `python3`, `python3-openssl`, `uci`, `dnsmasq`, `uhttpd`, `luci-base` |
+| `openwrt-psportal-jailbreak` | `python3`, `python3-openssl`, `openssl-util`, `uci`, `dnsmasq`, `uhttpd`, `luci-base` |
 | `luci-i18n-psportal-jailbreak-zh-cn` | `openwrt-psportal-jailbreak`, `luci-base` |
 
-Dependency checking and automatic installation live outside the package in [`preinstall/psportal-deps`](preinstall/psportal-deps), which additionally covers `adb`, `firewall4` (24.10, fw4/nftables) or `firewall` (fw3/iptables), the Python SSL module (`py3-openssl` alias on 25.12), the runtime commands `uci`/`flock`/`ip`/`adb`, and the three init scripts. `install.sh` detects `opkg` / `apk`, installs missing dependencies first, and then installs the packages from the zip.
+Dependency checking and automatic installation live outside the package in [`preinstall/psportal-deps`](preinstall/psportal-deps), which additionally covers `adb`, `firewall4` (24.10, fw4/nftables) or `firewall` (fw3/iptables), the Python SSL module (`py3-openssl` alias on 25.12), `openssl-util` / the `openssl` CLI required for local certificate renewal, the runtime commands `uci`/`flock`/`ip`/`adb`/`openssl`, and the three init scripts. After installation it re-verifies both the Python SSL modules and the `openssl` CLI. `install.sh` detects `opkg` / `apk`, installs missing dependencies first, and then installs the packages from the zip. `psportal-check` verifies the `openssl` CLI in its RUNTIME section; either missing Python SSL modules or a missing `openssl` CLI counts as `FAIL`.
 
 Extract on the router and run as root:
 

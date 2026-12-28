@@ -173,14 +173,14 @@ echo "package manager: $MANAGER"
 [ "$CHECK_ONLY" = "1" ] && echo "mode: check only (--check)"
 [ "$AUTO" = "1" ] && echo "mode: auto (invoked by setup)"
 
-# Dependency sources: Makefile DEPENDS, psportal-setup/check/init runtime commands.
+# Dependency sources: Makefile DEPENDS, psportal-setup/check/cert/init runtime commands.
 check_group "core (required)" \
 	python3 uci luci-base
 
 check_any "python3 ssl module (required for trusted HTTPS)" \
 	python3-openssl python3-openssl py3-openssl
 
-check_any "openssl CLI (required for local TLS leaf renewal)" \
+check_group "openssl CLI (required for local TLS leaf renewal)" \
 	openssl-util
 
 check_group "network services (required; narrowed by IP, never stopped)" \
@@ -316,6 +316,10 @@ echo
 if command -v python3 >/dev/null 2>&1 && \
 	! python3 -c 'import http.server, ssl, socketserver, urllib.parse' >/dev/null 2>&1; then
 	echo "error: python3 is installed but ssl/http modules are still unavailable (python3-openssl)." >&2
+	exit 1
+fi
+if ! command -v openssl >/dev/null 2>&1 || ! openssl version >/dev/null 2>&1; then
+	echo "error: openssl CLI unavailable (required for local TLS leaf renewal; install openssl-util)." >&2
 	exit 1
 fi
 
