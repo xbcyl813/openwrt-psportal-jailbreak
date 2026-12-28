@@ -112,8 +112,8 @@ resolve_portal_ip() {
 }
 
 connect_device() {
-	local ip="$1" i=0 devs
-	while [ "$i" -lt 12 ]; do
+	local ip="$1" tries="${2:-12}" i=0 devs
+	while [ "$i" -lt "$tries" ]; do
 		if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], 5555)))' "$ip" >/dev/null 2>&1; then
 			adb connect "${ip}:5555" >/dev/null 2>&1 || :
 			devs=$(adb devices 2>/dev/null || :)
@@ -298,7 +298,12 @@ EOF
 
 # ---------- read-only device inspection ----------
 IP=$(resolve_portal_ip "$portal_ip") || die "cannot resolve Portal IP (set portal_ip or portal_mac)"
-connect_device "$IP" || die "ADB 5555 not reachable on $IP (jailbreak the Portal first)"
+# Read-only status should not block self-test for ~24s when the Portal is offline.
+CONNECT_TRIES=12
+if [ "$MODE" = "--status" ]; then
+	CONNECT_TRIES=1
+fi
+connect_device "$IP" "$CONNECT_TRIES" || die "ADB 5555 not reachable on $IP (jailbreak the Portal first)"
 log "target: $DEV (portal_mac=${portal_mac:-unset})"
 
 UID_ON_DEV=$(adb_sh 'id -u')
