@@ -13,17 +13,19 @@
 
 ## 功能概览
 
-- **单设备、多 Tab 管理**：LuCI「网络 → PS Portal Jailbreak」，必须先填写 Portal MAC 才能启用（安装后默认 `enabled=0`）；主页面负责启用与隔离模式，「详细阻断规则」Tab 管理全部域名/IP 规则，「区域码与信道（可选）」Tab 提供默认关闭的日版改美版区域码工具，「TLS 证书续期」Tab 提供本地自动/手动续签，「运行时资产」Tab 集中管理运行时资产状态与上传。
-- **双链自动选择**：`auto_chain=1` 根据 Portal 更新检查返回的 product ID 自动分发 5.x 的 `www/` 链或 6.x / 7.3.0 的 `www-fw73/` 链；也可 `auto_chain=0` 固定单一链。
-- **精准隔离、不打断局域网**：在 `br-lan` 上添加同网段别名 `spoof_ip`，通过 DHCP tag `pspp_tag` 仅向 Portal MAC 下发 option 6（DNS）/ 42（NTP）；主 `dnsmasq` 与 `uHTTPd` 仅按监听 IP 收窄（**绝不停止**），其他 LAN 设备与 LuCI 不受影响。
-- **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
-- **越狱后自动装应用**：通过配对 `adbkey` 连 `TCP:5555`，自动安装 **Vulcan Launcher**（`dev.vulcanlauncher`）和 **PS Portal Console**（`cn.axi.psportal`，见 [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)）；两个独立开关默认均开、至少保留一个开启；**不修改上游 `rc.sh`**。
-- **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
-- **唤醒直达已安装应用（不写死包名，单一下拉按应用名选择）**：默认 `wake_target_enable=1`，设备侧 `portal-wake-target.sh` 监听屏幕唤醒与前台 Activity，一旦索尼原生 `com.playstation.qlite.qmaster`（蓝色圆形传送门主屏）出现，就打开路由器按 UCI 候选选出的**设备上实际已安装且可启动**的应用；不修改系统 APK 或组件状态。LuCI 主页面只用一个「唤醒后打开的应用」下拉框完成全部配置：`关闭（保持索尼原厂界面）`、`自动（按已安装应用选择，优先 Portal 控制台再 Vulcan）`，以及**所有越狱后安装的第三方 APK（显示真实应用名称 + 包名）**。`psportal-wake-apps` 经 ADB 读取 `pm list packages -3`、入口组件以及 APK `resources.arsc` 中 `labelRes` 对应的应用显示名（例如「Portal 控制台」「Vulcan」「月光·阿西西」「遥光」），按包路径与 `labelRes` 缓存到 `/tmp/psportal/wake-app-labels.json`；选中应用即写入 `wake_target=custom` 与 `wake_custom_activity`，选「关闭」则写 `wake_target_enable=0`。成功读取已安装列表后，未安装的当前目标会标注「当前设置，未安装」并禁止保存；Portal 离线无法核验时保留可选并显示风险提示。页面加载时不主动查询 ADB，已保存目标的应用名从 `/tmp/psportal/wake-app-labels.json` 本地缓存恢复；只有点击「刷新已安装 APK」才枚举设备（刷新期间按钮与下拉禁用并显示等待状态），该按钮仅当 Portal 已越狱且接入路由器所在网络时可用。
-- **实时就绪门控**：`psportal-status` 每 6 秒评估 L0–L3 并原子写 `/tmp/psportal/portal_state.json`。就绪时 `info.json` 返回合法 6.0.0 签名清单，Portal 判定「已是最新」，不会反复弹更新页或「请连接互联网」；Portal 重启后 `ready=false` 自动恢复越狱页，**必须重新越狱，不提供持久跳过**。
-- **从插件向 Portal 投递 APK**：LuCI 同源 `POST /cgi-bin/psportal-deliver`，经 `/tmp/psportal` tmpfs 中转后 `adb push` + `pm install -r`，HTTP/HTTPS 均可，上限 200 MB，两端临时文件在 `finally` 中清除，**APK 不落 overlay flash**。
-- **本地 TLS 叶证书续期**：缓存一次 mitmproxy v12.3.1 公开的 eMudhra 中间签发链（SHA-256 固定校验）后，路由器可完全离线自动/手动重签 365 天叶证书，带双备份、SAN 与私钥配对复验、自动回滚与清单刷新，无需回到 PC 重编译。
-- **模式自适应自检**：`psportal-check` 覆盖 DNS/端口/服务存活/防火墙策略/共存/后装应用/就绪门控/APK 投递/证书剩余天数，并按当前模式核验对应的分流与拦截规则。
+网络隔离与阻断管理：按 Portal MAC 单独下发 DNS/NTP 并控制其 WAN 访问，不创建 WiFi/SSID，也不影响其他 LAN 设备与 LuCI。安装后默认关闭，须先填写 Portal MAC 再启用；提供「全部阻断 WAN」（默认，越狱后禁止 OTA）与「仅拦 Sony/DoH」（放行第三方串流工具联网）两种模式，触发域、Sony/DoH 域、DoH 直连 IP 与自定义阻断 IP 均预置且可按需增删，并与 `luci-app-switch2-block` 共存。
+
+越狱链与就绪门控：按 Portal 更新检查返回的 product ID 自动选择对应固件版本的越狱链，也可固定单一链；就绪后由路由器本地签发更新清单，Portal 判定「已是最新」，不再反复弹更新页或提示无网络。Portal 完整重启后须重新越狱，不提供持久跳过。
+
+运行时资产与 APK 部署：ADB 密钥、TLS 叶证书/私钥与 Android APK 由用户自行提供，先验配对与完整性再安装，公开包不含这些文件，可在「运行时资产」页查看状态并分块上传。越狱后经 ADB 自动安装 Vulcan Launcher 与 Portal 控制台（两个独立开关，至少保留一个），不改动上游越狱脚本；也可从页面向 Portal 投递并安装 APK，经内存 tmpfs 中转、200 MB 上限，不写路由器闪存。
+
+唤醒直达与 Share 键：不写死包名，不修改系统 APK 或组件状态，也不改变传送门点击后的 PSN 登录行为；监测屏幕唤醒与前台界面，在索尼原厂传送门主屏出现时，打开 UCI 候选中设备上实际已安装且可启动的应用。主页面仅用一个「唤醒后打开的应用」下拉框即可配置：`关闭（保持索尼原厂界面）`、`自动（优先 Portal 控制台，其次 Vulcan）`，以及所有越狱后安装的第三方 APK（按 APK 真实应用名称显示）。仅点击「刷新已安装 APK」时才经 ADB 枚举设备，刷新期间显示等待状态；目标保存在 UCI，插件重启或页面重载均不失效，已卸载目标禁止保存，运行时自动回退原厂界面。DualSense Share 键在控制台等前台唤起 Vulcan，框架软重启后自动恢复监听。
+
+区域码与信道（可选）：默认关闭、绝不自动触发；先只读查看状态与预览改动，再手动应用。应用前做双端 SHA256 校验备份，仅改写 3 字节区域标识，在下一次越狱经临时 root 钩子执行并复验，失败自动回滚，可随时恢复；官方系统升级前须先还原。
+
+TLS 证书本地续期：一次性安装并校验签发链后，路由器可完全离线自动或手动重签叶证书，自动备份、复验私钥与 SAN、刷新清单，失败自动回滚，无需回到 PC 重编译。
+
+环境自检：只读检查 DNS、端口、服务存活、防火墙策略、插件共存、后装应用、就绪门控、APK 投递、证书有效期与唤醒目标，并按当前隔离模式核验对应的分流与拦截规则，输出 PASS/FAIL/WARN/INFO。
 
 ---
 
