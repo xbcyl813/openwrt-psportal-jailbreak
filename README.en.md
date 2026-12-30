@@ -19,6 +19,7 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 - **Coexistence with `luci-app-switch2-block`**: init order `S95switch2-block` → `S96openwrt-psportal-jailbreak`; `spoof_ip` automatically avoids the other plugin's address, and shared service narrowing settings are not overwritten.
 - **Automatic app installation after jailbreak**: over a paired `adbkey` on `TCP:5555`, installs **Vulcan Launcher** (`dev.vulcanlauncher`) and **PS Portal Console** (`cn.axi.psportal`, see [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)). Two independent switches are on by default and at least one must stay on; **the upstream `rc.sh` is not modified**.
 - **Share button returns to Vulcan**: the DualSense Share button (`BTN_SELECT`) launches Vulcan from foreground apps such as Console. The device-side `portal-sharekey.sh` matches `Wireless Controller` exactly and reopens `getevent` every 10 seconds; the router-side `psportal-sharekey-guard` redeploys automatically about 10 seconds after a Portal framework soft-restart (Sony Logo → login screen).
+- **Wake straight to PS Portal Console**: with `wake_target_enable=1` (default), the device-side `portal-wake-target.sh` watches screen wake-ups and the foreground Activity; as soon as Sony's stock `com.playstation.qlite.qmaster` home (the blue circular Portal screen) appears, it launches `console_activity` (default `cn.axi.psportal/.PortalLauncherActivity`) instead. No system APK or component state is modified; set `wake_target_enable=0` to disable.
 - **Live readiness gate**: `psportal-status` evaluates L0–L3 every 6 seconds and atomically writes `/tmp/psportal/portal_state.json`. When ready, `info.json` returns a valid signed 6.0.0 manifest so the Portal considers itself up to date and stops showing update or "no internet connection" prompts. After a Portal reboot, `ready=false` restores the jailbreak page — **the jailbreak must be run again; there is no persistent bypass**.
 - **APK delivery from the plugin**: LuCI same-origin `POST /cgi-bin/psportal-deliver`, relayed via `/tmp/psportal` tmpfs, then `adb push` + `pm install -r`. Works over HTTP and HTTPS, 200 MB limit, temporary files on both ends are cleaned up in `finally`, and **APKs never touch overlay flash**.
 - **Local TLS leaf renewal**: after caching the public eMudhra signing chain from mitmproxy v12.3.1 once (SHA-256 pinned), the router can re-mint a 365-day leaf fully offline, automatically or on demand, with double backups, SAN/key-pair verification, automatic rollback and manifest refresh — no PC rebuild needed.
@@ -132,7 +133,7 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 - Rule lists: `trigger_domain`, `blocked_domain`, `doh_domain`, `doh_ip`, `block_ip`
 - Chain and assets: `auto_chain`, `www`, `www_legacy`, `jwt`, `cert`, `key`, `adb_key`, `state_dir`, `apk`, `gate_on_ready`
 - Certificate renewal: `cert_auto_renew` (default `1`), `cert_renew_days` (default `30`), `cert_chain` (default `/etc/psportal/certs/emudhra_chain.pem`)
-- Post-processing: `auto_install_launcher`, `launcher_component`, `console_apk`, `console_package`, `console_activity`, `auto_install_console`
+- Post-processing: `auto_install_launcher`, `launcher_component`, `console_apk`, `console_package`, `console_activity`, `auto_install_console`, `wake_target_enable` (default `1`)
 - Region code (default `0`): `region_uc4`, `region_backup_dir` (default `/etc/psportal/region-backup`)
 
 Example of adding a hardcoded Sony CDN IP (query the current official resolution using the main LAN DNS, add as needed, then rerun `psportal-setup`):
@@ -193,7 +194,7 @@ flowchart LR
 | `psportal-assets --dir DIR` | Verify and install private keys/APKs, inject the public key, refresh the manifest |
 | `psportal-status --once\|--watch\|--json` | L0–L3 readiness evaluation; writes `/tmp/psportal/portal_state.json` |
 | `psportal-postroot --watch` | Wait for temporary root and auto-install enabled apps over ADB |
-| `psportal-sharekey-guard` | Router-side keepalive for the device-side Share button listener |
+| `psportal-sharekey-guard` | Router-side keepalive for the device-side Share button and wake-to-Console listeners |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | Deliver and install an APK over stdin (`--token` prints the local token) |
 | `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | Optional region tool (default off; `--apply` requires `region_uc4=1`; apply/restore run via the bundled root hook on the next jailbreak) |
 | `psportal-cert --status\|--install-chain\|--renew\|--auto\|--watch` | Local TLS leaf status, signing chain cache, manual/auto renewal and 6h watcher |
@@ -230,7 +231,7 @@ CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, An
 
 ## Notes
 
-1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening via `psportal-sharekey-guard`.
+1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening and wake-to-Console redirection via `psportal-sharekey-guard`.
 2. **Configure before enabling**: the service refuses to start without a valid `portal_mac`; `postinst` also disables the service by default.
 3. **opkg full-package upgrades**: `prerm` resets `enabled` and removes the `br-lan` alias. Back up `/etc/config/psportal` beforehand, restore it afterwards, and rerun `psportal-setup`.
 4. **Router clock and certificate validity**: certificate validation requires a correct system time; an unsynchronized clock breaks TLS verification. The leaf is valid for 365 days (currently until 2027-12-24 GMT). Install the signing chain and enable auto-renew at least 30 days ahead; `server.pem` and `leaf_key.pem` must remain a matching pair.

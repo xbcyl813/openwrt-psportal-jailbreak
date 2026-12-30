@@ -137,6 +137,41 @@ deploy_sharekey() {
 	return 1
 }
 
+# Deploy a tiny device-side daemon that keeps the PS Portal Console in the
+# foreground instead of Sony's qmaster home (the blue circular Portal screen)
+# on wake-up. Uses only shell-uid `dumpsys`/`am start`, never modifies system
+# APKs or component state, and is re-deployed by psportal-sharekey-guard after
+# a framework soft reboot as well as by this post-root hook on a fresh root.
+deploy_wake_target() {
+	local dev="$1" ip="$2" script="$SHARE/portal-wake-target.sh" holder old new
+	[ "$(uci_get "${CONF}.global.wake_target_enable")" != "0" ] || return 0
+	[ -f "$script" ] || return 0
+	holder="$MARK_DIR/wake_target_holder.${ip}"
+	if [ -f "$holder" ]; then
+		kill "$(cat "$holder" 2>/dev/null)" 2>/dev/null || :
+		rm -f "$holder"
+	fi
+	old=$(timeout 15 adb -s "$dev" shell cat /data/local/tmp/portal-wake-target.pid 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/{print; exit}')
+	[ -n "$old" ] && timeout 15 adb -s "$dev" shell "kill -9 $old" >/dev/null 2>&1 || :
+	timeout 15 adb -s "$dev" shell rm -f /data/local/tmp/portal-wake-target.pid /data/local/tmp/portal-wake-target.log >/dev/null 2>&1 || :
+	if ! timeout 30 adb -s "$dev" push "$script" /data/local/tmp/portal-wake-target.sh >/dev/null 2>&1; then
+		log "WARNING: wake-target script push failed on $ip"
+		return 1
+	fi
+	timeout 15 adb -s "$dev" shell chmod 755 /data/local/tmp/portal-wake-target.sh >/dev/null 2>&1 || :
+	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/portal-wake-target.sh $console_activity </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
+	echo $! > "$holder"
+	sleep 2
+	new=$(timeout 15 adb -s "$dev" shell cat /data/local/tmp/portal-wake-target.pid 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/{print; exit}')
+	if [ -n "$new" ] && [ "$new" != "$old" ] && \
+	   timeout 20 adb -s "$dev" shell "kill -0 $new" >/dev/null 2>&1; then
+		log "Wake-to-Console daemon active on $ip (pid=$new, target=$console_activity)"
+		return 0
+	fi
+	log "WARNING: wake-target daemon did not report ready on $ip"
+	return 1
+}
+
 install_console() {
 	local ip="$1" dev="${1}:5555" rc present cur acc verify acc_ok tries
 	[ "$(uci_get "${CONF}.global.auto_install_console")" != "0" ] || return 0
@@ -229,6 +264,7 @@ install_console() {
 		>/dev/null 2>&1 || log "WARNING: console loopback ADB pairing did not complete"
 
 	deploy_sharekey "$dev" "$ip" || :
+	deploy_wake_target "$dev" "$ip" || :
 	touch "$MARK_DIR/console.${ip}" 2>/dev/null || :
 	log "psportal-console installed and initialized on $ip"
 	return 0

@@ -93,6 +93,7 @@ define Package/openwrt-psportal-jailbreak/install
 	@if [ -f ./files/usr/share/psportal/psportal-console.apk ]; then $(INSTALL_DATA) ./files/usr/share/psportal/psportal-console.apk $(1)/usr/share/psportal/psportal-console.apk; fi
 	$(INSTALL_DATA) ./files/usr/share/psportal/manifest.sha256 $(1)/usr/share/psportal/manifest.sha256
 	$(INSTALL_DATA) ./files/usr/share/psportal/portal-sharekey.sh $(1)/usr/share/psportal/portal-sharekey.sh
+	$(INSTALL_DATA) ./files/usr/share/psportal/portal-wake-target.sh $(1)/usr/share/psportal/portal-wake-target.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/psportal-region-root.sh $(1)/usr/share/psportal/psportal-region-root.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/index.html $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/v8prim.js $(1)/usr/share/psportal/www/

@@ -126,9 +126,9 @@ start_service() {
 		procd_close_instance
 	fi
 
-	# Keep the device-side Share hotkey listener alive across Portal framework
-	# soft reboots (Sony splash -> sign-in) that kill shell processes but leave
-	# adbd:5555 and ready=true intact.
+	# Keep the device-side Share hotkey and wake-to-Console listeners alive
+	# across Portal framework soft reboots (Sony splash -> sign-in) that kill
+	# shell processes but leave adbd:5555 and ready=true intact.
 	if [ -x /usr/bin/psportal-sharekey-guard ] && [ -s /usr/share/psportal/portal-sharekey.sh ]; then
 		procd_open_instance "sharekey_guard"
 		procd_set_param command /usr/bin/psportal-sharekey-guard

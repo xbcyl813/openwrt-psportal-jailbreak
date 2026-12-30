@@ -220,6 +220,12 @@ if [ "$auto_console" != "0" ]; then
 			"[ -s /usr/share/psportal/portal-sharekey.sh ]"
 		check "Share-key guardian watcher running" \
 			"ps -w 2>/dev/null | grep -q '[p]sportal-sharekey-guard'"
+		wake_enable=$(uci -q get "${CONF}.global.wake_target_enable" 2>/dev/null || :)
+		[ -n "$wake_enable" ] || wake_enable="1"
+		if [ "$wake_enable" != "0" ]; then
+			check "Wake-to-Console listener script present" \
+				"[ -s /usr/share/psportal/portal-wake-target.sh ]"
+		fi
 	else
 		echo "[INFO] PS Portal Console APK not uploaded (optional; auto-install will skip it)"
 	fi
