@@ -18,6 +18,7 @@
 CONF="psportal"
 SHARE="/usr/share/psportal"
 DEFAULT_STATE="/tmp/psportal"
+. "$SHARE/portal-wake-targets.sh"
 
 log() {
 	echo "[psportal-postroot] $*"
@@ -137,15 +138,24 @@ deploy_sharekey() {
 	return 1
 }
 
-# Deploy a tiny device-side daemon that keeps the PS Portal Console in the
-# foreground instead of Sony's qmaster home (the blue circular Portal screen)
-# on wake-up. Uses only shell-uid `dumpsys`/`am start`, never modifies system
-# APKs or component state, and is re-deployed by psportal-sharekey-guard after
-# a framework soft reboot as well as by this post-root hook on a fresh root.
+# Deploy a tiny device-side daemon that keeps the highest-priority installed
+# candidate app in the foreground instead of Sony's qmaster home (the blue
+# circular Portal screen) on wake-up. Uses only shell-uid `dumpsys`/`pm path`/
+# `am start`, never modifies system APKs or component state, and is re-deployed
+# by psportal-sharekey-guard after a framework soft reboot as well as by this
+# post-root hook on a fresh root.
 deploy_wake_target() {
 	local dev="$1" ip="$2" script="$SHARE/portal-wake-target.sh" holder old new
+	local mode targets_file
 	[ "$(uci_get "${CONF}.global.wake_target_enable")" != "0" ] || return 0
 	[ -f "$script" ] || return 0
+	mode=$(wake_target_mode)
+	targets_file="$MARK_DIR/wake-targets.conf"
+	wake_target_candidates > "$targets_file"
+	if [ ! -s "$targets_file" ]; then
+		log "WARNING: no wake-to-target candidates for mode=$mode on $ip"
+		return 0
+	fi
 	holder="$MARK_DIR/wake_target_holder.${ip}"
 	if [ -f "$holder" ]; then
 		kill "$(cat "$holder" 2>/dev/null)" 2>/dev/null || :
@@ -158,14 +168,19 @@ deploy_wake_target() {
 		log "WARNING: wake-target script push failed on $ip"
 		return 1
 	fi
+	if ! timeout 30 adb -s "$dev" push "$targets_file" /data/local/tmp/portal-wake-targets.conf >/dev/null 2>&1; then
+		log "WARNING: wake-target config push failed on $ip"
+		return 1
+	fi
 	timeout 15 adb -s "$dev" shell chmod 755 /data/local/tmp/portal-wake-target.sh >/dev/null 2>&1 || :
-	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/portal-wake-target.sh $console_activity </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
+	timeout 15 adb -s "$dev" shell chmod 644 /data/local/tmp/portal-wake-targets.conf >/dev/null 2>&1 || :
+	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/portal-wake-target.sh </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
 	echo $! > "$holder"
 	sleep 2
 	new=$(timeout 15 adb -s "$dev" shell cat /data/local/tmp/portal-wake-target.pid 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/{print; exit}')
 	if [ -n "$new" ] && [ "$new" != "$old" ] && \
 	   timeout 20 adb -s "$dev" shell "kill -0 $new" >/dev/null 2>&1; then
-		log "Wake-to-Console daemon active on $ip (pid=$new, target=$console_activity)"
+		log "Wake-to-target daemon active on $ip (pid=$new, mode=$mode)"
 		return 0
 	fi
 	log "WARNING: wake-target daemon did not report ready on $ip"

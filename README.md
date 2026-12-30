@@ -5,7 +5,7 @@
 > 把 [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) 的 PlayStation Portal 临时 Root 方案搬进 OpenWrt 路由器：无需 ESP32-C3 / Windows 热点，不创建 WiFi/SSID，只隔离 Portal 的 DNS/NTP，并按 MAC 控制其 WAN 访问。
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.3)
+[![Release v0.1.4](https://img.shields.io/badge/release-v0.1.4-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.4)
 
 支持 **OpenWrt 24.10.5（opkg / `.ipk`）** 与 **25.12.7（apk / `.apk`）**，含独立简体中文语言包 `luci-i18n-psportal-jailbreak-zh-cn`。上游资产同步记录见 [`UPSTREAM.json`](UPSTREAM.json)。
 
@@ -19,7 +19,7 @@
 - **与 `luci-app-switch2-block` 共存**：启动序 `S95switch2-block` → `S96openwrt-psportal-jailbreak`；`spoof_ip` 自动避开对方地址，共享服务的收窄设置不会被覆盖。
 - **越狱后自动装应用**：通过配对 `adbkey` 连 `TCP:5555`，自动安装 **Vulcan Launcher**（`dev.vulcanlauncher`）和 **PS Portal Console**（`cn.axi.psportal`，见 [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)）；两个独立开关默认均开、至少保留一个开启；**不修改上游 `rc.sh`**。
 - **Share 键回 Vulcan**：DualSense 分享键（`BTN_SELECT`）在控制台等前台唤起 Vulcan；设备侧 `portal-sharekey.sh` 精确匹配 `Wireless Controller` 并每 10 秒重开 `getevent`，路由器侧 `psportal-sharekey-guard` 在 Portal 框架软重启（Sony Logo → 登录界面）后约 10 秒自动重部署。
-- **唤醒直达 Portal 控制台**：默认开启的 `wake_target_enable=1` 通过设备侧 `portal-wake-target.sh` 监听屏幕唤醒与前台 Activity，一旦索尼原生 `com.playstation.qlite.qmaster`（蓝色圆形传送门主屏）出现即自动启动 `console_activity`（默认 `cn.axi.psportal/.PortalLauncherActivity`），不修改系统 APK 或组件状态；可设 `wake_target_enable=0` 关闭。
+- **唤醒直达已安装应用（不写死包名，单一下拉按应用名选择）**：默认 `wake_target_enable=1`，设备侧 `portal-wake-target.sh` 监听屏幕唤醒与前台 Activity，一旦索尼原生 `com.playstation.qlite.qmaster`（蓝色圆形传送门主屏）出现，就打开路由器按 UCI 候选选出的**设备上实际已安装且可启动**的应用；不修改系统 APK 或组件状态。LuCI 主页面只用一个「唤醒后打开的应用」下拉框完成全部配置：`关闭（保持索尼原厂界面）`、`自动（按已安装应用选择，优先 Portal 控制台再 Vulcan）`，以及**所有越狱后安装的第三方 APK（显示真实应用名称 + 包名）**。`psportal-wake-apps` 经 ADB 读取 `pm list packages -3`、入口组件以及 APK `resources.arsc` 中 `labelRes` 对应的应用显示名（例如「Portal 控制台」「Vulcan」「月光·阿西西」「遥光」），按包路径与 `labelRes` 缓存到 `/tmp/psportal/wake-app-labels.json`；选中应用即写入 `wake_target=custom` 与 `wake_custom_activity`，选「关闭」则写 `wake_target_enable=0`。成功读取已安装列表后，未安装的当前目标会标注「当前设置，未安装」并禁止保存；Portal 离线无法核验时保留可选并显示风险提示。页面加载时不主动查询 ADB，已保存目标的应用名从 `/tmp/psportal/wake-app-labels.json` 本地缓存恢复；只有点击「刷新已安装 APK」才枚举设备（刷新期间按钮与下拉禁用并显示等待状态），该按钮仅当 Portal 已越狱且接入路由器所在网络时可用。
 - **实时就绪门控**：`psportal-status` 每 6 秒评估 L0–L3 并原子写 `/tmp/psportal/portal_state.json`。就绪时 `info.json` 返回合法 6.0.0 签名清单，Portal 判定「已是最新」，不会反复弹更新页或「请连接互联网」；Portal 重启后 `ready=false` 自动恢复越狱页，**必须重新越狱，不提供持久跳过**。
 - **从插件向 Portal 投递 APK**：LuCI 同源 `POST /cgi-bin/psportal-deliver`，经 `/tmp/psportal` tmpfs 中转后 `adb push` + `pm install -r`，HTTP/HTTPS 均可，上限 200 MB，两端临时文件在 `finally` 中清除，**APK 不落 overlay flash**。
 - **本地 TLS 叶证书续期**：缓存一次 mitmproxy v12.3.1 公开的 eMudhra 中间签发链（SHA-256 固定校验）后，路由器可完全离线自动/手动重签 365 天叶证书，带双备份、SAN 与私钥配对复验、自动回滚与清单刷新，无需回到 PC 重编译。
@@ -120,7 +120,7 @@ psportal-check
 
 ## 界面与配置
 
-- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、环境状态中的运行时资产检查、APK 投递与服务自检。
+- **LuCI 主页面**：启用开关、Portal MAC、LAN / 专用 DNS / Portal IP、网络隔离模式、`block_wan`（通过防火墙阻断 PS Portal 访问外网）、`fw_mode`（fw4 防火墙规则写入方式）、越狱后自动安装、唤醒后打开的应用（单一下拉：关闭 / 自动 / 已安装应用名称）与「刷新已安装 APK」按钮（仅在点击时经 ADB 枚举，带等待状态与可用性说明；页面重载从本地缓存恢复当前应用名）、环境状态中的运行时资产检查、APK 投递与服务自检。
 - **「详细阻断规则」Tab**：上节列出的全部域名/IP 列表与防绕过开关，随 `net_mode` 自动灰显并显示当前生效范围。
 - **「区域码与信道（可选）」Tab**：默认关闭的 `region_uc4` 开关与状态/预览/应用/恢复工具，见下节。
 - **「TLS 证书续期」Tab**：自动续签开关与阈值、签发链安装及手动续签工具，见下节。
@@ -133,7 +133,7 @@ psportal-check
 - 规则列表：`trigger_domain`、`blocked_domain`、`doh_domain`、`doh_ip`、`block_ip`
 - 链路与资产：`auto_chain`、`www`、`www_legacy`、`jwt`、`cert`、`key`、`adb_key`、`state_dir`、`apk`、`gate_on_ready`
 - 证书续期：`cert_auto_renew`（默认 `1`）、`cert_renew_days`（默认 `30`）、`cert_chain`（默认 `/etc/psportal/certs/emudhra_chain.pem`）
-- 后处理：`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`wake_target_enable`（默认 `1`）
+- 后处理：`auto_install_launcher`、`launcher_component`、`console_apk`、`console_package`、`console_activity`、`auto_install_console`、`wake_target_enable`（默认 `1`）、`wake_target`（默认 `auto`，可选 `console` / `vulcan` / `custom`）、`wake_custom_activity`（所选应用的 `package/Activity`，由单一下拉框自动写入；UCI 仍兼容 `console` / `vulcan` 旧值）
 - 区域码（默认 `0`）：`region_uc4`、`region_backup_dir`（默认 `/etc/psportal/region-backup`）
 
 追加硬编码 Sony CDN IP 的示例（用主 LAN DNS 查询当前官方解析结果，按需加入后重跑 `psportal-setup`）：
@@ -194,7 +194,8 @@ flowchart LR
 | `psportal-assets --dir DIR` | 校验并安装私有密钥/APK，注入公钥、刷新清单 |
 | `psportal-status --once\|--watch\|--json` | L0–L3 就绪评估，写 `/tmp/psportal/portal_state.json` |
 | `psportal-postroot --watch` | 等待临时 Root 后经 ADB 自动安装已启用的应用 |
-| `psportal-sharekey-guard` | 路由器侧保活设备端 Share 键与唤醒直达控制台监听 |
+| `psportal-sharekey-guard` | 路由器侧保活设备端 Share 键与唤醒直达监听，并按 UCI 同步候选目标 |
+| `psportal-wake-apps` | 经 ADB 枚举 Portal 上所有越狱后安装的第三方 APK、入口组件与真实应用名称（`resources.arsc` / `labelRes`，带缓存，JSON 输出供 LuCI 单一下拉选择） |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | 经 stdin 向 Portal 投递并安装 APK（`--token` 打印本地令牌） |
 | `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | 可选区域码工具（默认关闭；`--apply` 需先设 `region_uc4=1`；应用/恢复借内置 root 钩子在下一次越狱执行） |
 | `psportal-cert --status\|--install-chain\|--renew\|--auto\|--watch` | 本地 TLS 叶证书状态、签发链缓存、手动/自动续签与 6h 定时看护 |
@@ -231,11 +232,12 @@ CI 门禁确保公开树与 zip 不含 `adbkey`、`leaf_key.pem`、Android APK �
 
 ## 注意事项
 
-1. **临时 Root 只在内存生效**：PS Portal 完整重启后 `TCP:5555` 与 root 消失，需要重新走一次软件更新详情触发越狱；框架软重启由 `psportal-sharekey-guard` 自动恢复 Share 键与唤醒直达控制台监听。
+1. **临时 Root 只在内存生效**：PS Portal 完整重启后 `TCP:5555` 与 root 消失，需要重新走一次软件更新详情触发越狱；框架软重启由 `psportal-sharekey-guard` 自动恢复 Share 键与唤醒直达监听。
 2. **先设置、后启用**：没有合法 `portal_mac` 时服务拒绝启动；`postinst` 也会默认禁用服务。
 3. **opkg 整包升级**：`prerm` 会重置 `enabled` 并移除 `br-lan` 别名，升级前建议备份 `/etc/config/psportal`，装完回填并重跑 `psportal-setup`。
 4. **路由器时钟与证书有效期**：证书校验要求系统时间正确，时钟未同步会影响 TLS 验证。叶证书有效期 365 天（当前至 2027-12-24 GMT），建议至少提前 30 天在 LuCI 安装签发链并开启自动续签；`server.pem` 与 `leaf_key.pem` 必须成对有效。
-5. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
+5. **唤醒目标与刷新列表独立**：所选唤醒应用持久保存在 UCI，重启插件或刷新页面均不失效，也不依赖点击「刷新已安装 APK」；若该 APK 在 Portal 上被卸载，设备侧守护会跳过并回到索尼原厂界面，需重新刷新列表并选择已安装的应用。
+6. 本项目仅用于自有设备与技术研究，请遵守当地法律法规与 Sony 相关条款。
 
 ---
 

@@ -35,7 +35,13 @@ return view.extend({
 			}),
 			Promise.all(ASSET_FILES.map(function(entry) {
 				return L.resolveDefault(fs.stat('/usr/share/psportal/' + entry.name), null);
-			}))
+			})),
+			fs.read('/tmp/psportal/wake-app-labels.json').then(function(res) {
+				/* LuCI fs.read() resolves to the file content string, not an RPC {data} object */
+				var text = (typeof res === 'string') ? res : ((res && res.data) || '');
+				try { return JSON.parse(text || '{}') || {}; }
+				catch (e) { return {}; }
+			}).catch(function() { return {}; })
 		]);
 	},
 
@@ -105,6 +111,7 @@ return view.extend({
 	},
 
 	hasUnsavedConfig: function(opts) {
+		var self = this;
 		var savedEnabled = uci.get('psportal', 'global', 'enabled') || '0';
 		var savedMac = uci.get('psportal', 'global', 'portal_mac') || '';
 		var savedLan = uci.get('psportal', 'global', 'lan_ip') || '';
@@ -115,6 +122,7 @@ return view.extend({
 		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
 		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
 		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
+		var savedWakeApp = self.wakeAppCurrentValue('global');
 		var savedGateOnReady = uci.get('psportal', 'global', 'gate_on_ready') || '1';
 		var savedRegionUc4 = uci.get('psportal', 'global', 'region_uc4') || '0';
 
@@ -128,6 +136,7 @@ return view.extend({
 		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
 		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
 		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
+		var curWakeApp = opts.wakeAppOpt ? (opts.wakeAppOpt.formvalue('global') || 'auto') : savedWakeApp;
 		var curGateOnReady = opts.gateOnReadyOpt ? opts.gateOnReadyOpt.formvalue('global') : savedGateOnReady;
 		var curRegionUc4 = opts.regionUc4Opt ? opts.regionUc4Opt.formvalue('global') : savedRegionUc4;
 
@@ -146,9 +155,141 @@ return view.extend({
 			curFwMode !== savedFwMode ||
 			curAutoLauncher !== savedAutoLauncher ||
 			curAutoConsole !== savedAutoConsole ||
+			curWakeApp !== savedWakeApp ||
 			curGateOnReady !== savedGateOnReady ||
 			curRegionUc4 !== savedRegionUc4
 		);
+	},
+
+	wakeAppCurrentValue: function(section_id) {
+		var sid = section_id || 'global';
+		if (uci.get('psportal', sid, 'wake_target_enable') === '0') return 'off';
+		var mode = uci.get('psportal', sid, 'wake_target') || 'auto';
+		if (mode === 'custom') {
+			return String(uci.get('psportal', sid, 'wake_custom_activity') || '').trim() || 'auto';
+		}
+		if (mode === 'console') {
+			return String(uci.get('psportal', sid, 'console_activity') ||
+				'cn.axi.psportal/.PortalLauncherActivity').trim();
+		}
+		if (mode === 'vulcan') {
+			return String(uci.get('psportal', sid, 'launcher_component') ||
+				'dev.vulcanlauncher/.MainActivity').trim();
+		}
+		return 'auto';
+	},
+
+	wakeAppCachedLabel: function(component) {
+		var value = String(component || '');
+		var pkg = value.split('/')[0];
+		var entry = (this.wakeAppCachedLabels || {})[pkg];
+		var label = entry && entry.label ? String(entry.label).trim() : '';
+		if (!label || label.length > 80 ||
+			/^res\/|^@|^0x[0-9a-fA-F]+$|\.(png|jpe?g|webp|xml|svg)$/i.test(label)) {
+			return value;
+		}
+		return label + '  (' + pkg + ')';
+	},
+
+	getWakeAppSelect: function(rootEl, optRefs) {
+		var widgetUi = optRefs && optRefs.wakeAppOpt ? optRefs.wakeAppOpt.getUIElement('global') : null;
+		if (widgetUi && widgetUi.node) {
+			var selectEl = widgetUi.node.querySelector('select');
+			if (selectEl) return selectEl;
+		}
+		return rootEl ? rootEl.querySelector('#psportal-wake-app-select') : null;
+	},
+
+	refreshWakeApps: function(rootEl, onDone, optRefs) {
+		var self = this;
+		if (self.wakeAppsPending) return self.wakeAppsPending;
+		var select = self.getWakeAppSelect(rootEl, optRefs);
+		var hint = rootEl && rootEl.querySelector('#psportal-wake-app-hint');
+		var btn = rootEl && rootEl.querySelector('#psportal-wake-app-refresh');
+		if (!select) return Promise.resolve();
+		var current = self.wakeAppUserChanged ? select.value : self.wakeAppCurrentValue('global');
+		if (btn && !btn.getAttribute('data-orig-label')) {
+			btn.setAttribute('data-orig-label', btn.textContent);
+		}
+		var setBusy = function(busy) {
+			if (busy) {
+				if (btn) {
+					btn.disabled = true;
+					btn.textContent = _('Refreshing installed APKs...');
+				}
+				select.disabled = true;
+				if (hint) {
+					hint.style.color = '#666';
+					hint.textContent = _('Querying installed APKs from the Portal...');
+				}
+				if (typeof ui.showIndicator === 'function') ui.showIndicator();
+			} else {
+				if (btn) {
+					btn.disabled = false;
+					btn.textContent = btn.getAttribute('data-orig-label') || _('Refresh installed APKs');
+				}
+				select.disabled = false;
+				if (typeof ui.hideIndicator === 'function') ui.hideIndicator();
+			}
+		};
+		setBusy(true);
+		self.wakeAppsPending = fs.exec('/usr/bin/psportal-wake-apps', ['--json']).then(function(res) {
+			var data = {};
+			try { data = JSON.parse(((res && res.stdout) || '').trim()); } catch (e) { data = {}; }
+			var apps = (data && Array.isArray(data.apps)) ? data.apps : [];
+			var usable = apps.filter(function(a) {
+				return a && a.package && a.component &&
+					/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.$]+$/.test(a.component);
+			});
+			var packages = {};
+			usable.forEach(function(a) { packages[a.package] = a.component; });
+			var ready = !!(data && data.ready === true);
+			self.wakeAppsState = { ready: ready, packages: packages, apps: usable };
+
+			select.innerHTML = '';
+			select.appendChild(E('option', { 'value': 'off' }, _('Disabled (keep stock screen)')));
+			select.appendChild(E('option', { 'value': 'auto' }, _('Auto (detect installed app)')));
+			var matched = (current === 'off' || current === 'auto');
+			usable.forEach(function(a) {
+				var label = (a.label || a.package) + '  (' + a.package + ')';
+				var opt = E('option', { 'value': a.component }, label);
+				if (a.component === current) {
+					opt.selected = true;
+					matched = true;
+				}
+				select.appendChild(opt);
+			});
+			if (current && !matched) {
+				var staleOpt = E('option', { 'value': current, 'selected': 'selected' },
+					current + '  (' + _('current setting, not installed') + ')');
+				if (ready) staleOpt.disabled = true;
+				select.appendChild(staleOpt);
+			}
+			select.value = current;
+
+			if (hint) {
+				var base = usable.length
+					? _('Found %s installed APK(s) on %s.').format(usable.length, data.ip || '')
+					: ((data && data.error) || _('No installed APKs found; jailbreak the Portal first.'));
+				if (!matched && ready) {
+					base += ' ' + _('Current wake target is not installed; keep Auto or pick an installed APK.');
+					hint.style.color = '#a94442';
+				} else {
+					if (!ready) base += ' ' + _('Cannot verify installed APKs while the Portal is offline; an uninstalled wake target will keep the stock screen.');
+					hint.style.color = '#666';
+				}
+				hint.textContent = base;
+			}
+		}).catch(function(err) {
+			self.wakeAppsState = { ready: false, packages: {}, apps: [] };
+			if (hint) hint.textContent = _('Failed to query installed APKs: %s').format(err.message || err);
+		}).then(function() {
+			self.wakeAppsPending = null;
+			setBusy(false);
+			if (typeof onDone === 'function') setTimeout(onDone, 0);
+			return self.wakeAppsState;
+		});
+		return self.wakeAppsPending;
 	},
 
 	updateNetworkTabHint: function(rootEl, isRedirect) {
@@ -632,6 +773,7 @@ return view.extend({
 
 	render: function(data) {
 		var self = this;
+		self.wakeAppCachedLabels = data[6] || {};
 		var isFw4 = data[4];
 		var netDefaults = this.detectNetworkDefaults();
 		var sw2Ip = uci.get('switch2-block', 'global', 'spoof_ip') || '';
@@ -872,6 +1014,51 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoConsoleOpt = o;
 
+		o = s.taboption('general', form.ListValue, 'wake_app', _('App to open after wake-up'),
+			_('On Portal wake-up or when the blue circular Sony home screen takes over, open the selected installed app by name. No system APK or component state is modified.'));
+		o.value('off', _('Disabled (keep stock screen)'));
+		o.value('auto', _('Auto (detect installed app)'));
+		var initialWakeApp = self.wakeAppCurrentValue('global');
+		if (initialWakeApp !== 'off' && initialWakeApp !== 'auto') {
+			o.value(initialWakeApp, self.wakeAppCachedLabel(initialWakeApp));
+		}
+		o.default = 'auto';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			return self.wakeAppCurrentValue(section_id);
+		};
+		o.write = function(section_id, value) {
+			var v = String(value || 'auto');
+			if (v === 'off') {
+				uci.set('psportal', section_id, 'wake_target_enable', '0');
+			} else if (v === 'auto') {
+				uci.set('psportal', section_id, 'wake_target_enable', '1');
+				uci.set('psportal', section_id, 'wake_target', 'auto');
+				uci.unset('psportal', section_id, 'wake_custom_activity');
+			} else if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.$]+$/.test(v)) {
+				uci.set('psportal', section_id, 'wake_target_enable', '1');
+				uci.set('psportal', section_id, 'wake_target', 'custom');
+				uci.set('psportal', section_id, 'wake_custom_activity', v);
+			}
+			return Promise.resolve();
+		};
+		o.onchange = function() { setTimeout(refreshState, 0); };
+		var wakeAppOpt = o;
+
+		o = s.taboption('general', form.DummyValue, '_wake_app_picker', _('Installed APKs'),
+			_('Reads display names of all APKs installed on the Portal after jailbreaking.'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			return '<div id="psportal-wake-app-picker">' +
+				'<button type="button" class="btn" id="psportal-wake-app-refresh" title="' +
+				_('Only available when the Portal host is jailbroken and connected to the router network.') + '">' +
+				_('Refresh installed APKs') + '</button>' +
+				'<div id="psportal-wake-app-note" style="margin-top:4px; font-size:12px; color:#666;">' +
+				_('Only available when the Portal host is jailbroken and connected to the router network.') + '</div>' +
+				'<div id="psportal-wake-app-hint" style="margin-top:4px; font-size:12px; color:#666;">' +
+				_('Click the refresh button to load the app list.') + '</div></div>';
+		};
+
 		o = s.taboption('general', form.Flag, 'gate_on_ready', _('Skip exploit page when already jailbroken'),
 			_('When the Portal is already jailbroken in the current boot cycle (ADB 5555 authorised with Vulcan/Console and HOME role ready), serve a local ready page instead of the exploit page and skip post-root setup. After a Portal reboot ADB resets, so the exploit page returns automatically for re-jailbreaking.'));
 		o.default = '1';
@@ -1064,6 +1251,7 @@ return view.extend({
 			fwModeOpt: fwModeOpt,
 			autoLauncherOpt: autoLauncherOpt,
 			autoConsoleOpt: autoConsoleOpt,
+			wakeAppOpt: wakeAppOpt,
 			gateOnReadyOpt: gateOnReadyOpt,
 			regionUc4Opt: regionUc4Opt
 		};
@@ -1080,9 +1268,20 @@ return view.extend({
 			var curSpoof = String(spoofOpt.formvalue('global') || '').trim();
 			var curAutoLauncher = autoLauncherOpt.formvalue('global');
 			var curAutoConsole = autoConsoleOpt.formvalue('global');
+			var curWakeApp = String(wakeAppOpt.formvalue('global') || 'auto');
 
 			if (curAutoLauncher === '0' && curAutoConsole === '0') {
 				return self.showErrorModal(_('At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation.'));
+			}
+			if (curWakeApp !== 'off' && curWakeApp !== 'auto') {
+				if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.$]+$/.test(curWakeApp)) {
+					return self.showErrorModal(_('Invalid wake target. Choose an installed APK or Auto mode.'));
+				}
+				var wakeApps = self.wakeAppsState || {};
+				var targetPkg = curWakeApp.split('/')[0];
+				if (wakeApps.ready && !wakeApps.packages[targetPkg]) {
+					return self.showErrorModal(_('The selected wake target is not installed on the Portal (%s). Choose an installed APK or use Auto mode.').format(targetPkg));
+				}
 			}
 			if (curEnabled === '1') {
 				if (!curMac || curMac === '11:22:33:44:55:66') {
@@ -1175,6 +1374,20 @@ return view.extend({
 						return self.handleCertAction(btn.getAttribute('data-cert-action'), optRefs);
 					});
 				})(certBtns[c]);
+			}
+			var wakeAppSelect = self.getWakeAppSelect(node, optRefs);
+			if (wakeAppSelect) {
+				wakeAppSelect.addEventListener('change', function() {
+					self.wakeAppUserChanged = true;
+					setTimeout(refreshState, 0);
+				});
+			}
+			var wakeAppRefresh = node.querySelector('#psportal-wake-app-refresh');
+			if (wakeAppRefresh) {
+				wakeAppRefresh.addEventListener('click', function(ev) {
+					ev.preventDefault();
+					return self.refreshWakeApps(node, refreshState, optRefs);
+				});
 			}
 			return node;
 		});

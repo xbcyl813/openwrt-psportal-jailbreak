@@ -76,6 +76,7 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_BIN) ./files/usr/bin/psportal-postroot $(1)/usr/bin/psportal-postroot
 	$(INSTALL_BIN) ./files/usr/bin/psportal-status $(1)/usr/bin/psportal-status
 	$(INSTALL_BIN) ./files/usr/bin/psportal-sharekey-guard $(1)/usr/bin/psportal-sharekey-guard
+	$(INSTALL_BIN) ./files/usr/bin/psportal-wake-apps $(1)/usr/bin/psportal-wake-apps
 	$(INSTALL_BIN) ./files/usr/bin/psportal-assets $(1)/usr/bin/psportal-assets
 	$(INSTALL_BIN) ./files/usr/bin/psportal-deliver-apk $(1)/usr/bin/psportal-deliver-apk
 	$(INSTALL_BIN) ./files/usr/bin/psportal-region $(1)/usr/bin/psportal-region
@@ -94,6 +95,7 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_DATA) ./files/usr/share/psportal/manifest.sha256 $(1)/usr/share/psportal/manifest.sha256
 	$(INSTALL_DATA) ./files/usr/share/psportal/portal-sharekey.sh $(1)/usr/share/psportal/portal-sharekey.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/portal-wake-target.sh $(1)/usr/share/psportal/portal-wake-target.sh
+	$(INSTALL_DATA) ./files/usr/share/psportal/portal-wake-targets.sh $(1)/usr/share/psportal/portal-wake-targets.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/psportal-region-root.sh $(1)/usr/share/psportal/psportal-region-root.sh
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/index.html $(1)/usr/share/psportal/www/
 	$(INSTALL_DATA) ./files/usr/share/psportal/www/v8prim.js $(1)/usr/share/psportal/www/

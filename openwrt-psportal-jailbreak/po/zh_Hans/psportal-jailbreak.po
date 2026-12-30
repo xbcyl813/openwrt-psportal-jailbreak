@@ -575,3 +575,60 @@ msgstr "原证书与私钥会备份到 /etc/psportal/cert-backup，任何校验�
 
 msgid "Confirm and Renew"
 msgstr "确认并续签"
+
+msgid "App to open after wake-up"
+msgstr "唤醒后打开的应用"
+
+msgid "On Portal wake-up or when the blue circular Sony home screen takes over, open the selected installed app by name. No system APK or component state is modified."
+msgstr "当 Portal 唤醒或索尼蓝色圆形传送门界面抢占前台时，按应用名称打开所选的已安装应用。不修改系统 APK 或组件状态。"
+
+msgid "Disabled (keep stock screen)"
+msgstr "关闭（保持索尼原厂界面）"
+
+msgid "Auto (detect installed app)"
+msgstr "自动（按已安装应用选择）"
+
+msgid "Installed APKs"
+msgstr "已安装应用"
+
+msgid "Reads display names of all APKs installed on the Portal after jailbreaking."
+msgstr "读取 Portal 越狱后安装的所有应用显示名称（含应用名与包名）。"
+
+msgid "Refresh installed APKs"
+msgstr "刷新已安装 APK"
+
+msgid "Only available when the Portal host is jailbroken and connected to the router network."
+msgstr "仅当 Portal 主机已越狱且接入路由器所在网络时可用。"
+
+msgid "Click the refresh button to load the app list."
+msgstr "点击刷新按钮以加载应用列表。"
+
+msgid "Refreshing installed APKs..."
+msgstr "正在刷新已安装 APK..."
+
+msgid "Querying installed APKs from the Portal..."
+msgstr "正在从 Portal 查询已安装 APK..."
+
+msgid "Found %s installed APK(s) on %s."
+msgstr "在 %s 上找到 %s 个已安装应用。"
+
+msgid "current setting, not installed"
+msgstr "当前设置，未安装"
+
+msgid "Current wake target is not installed; keep Auto or pick an installed APK."
+msgstr "当前唤醒目标未安装；请保持「自动」或选择已安装的应用。"
+
+msgid "Invalid wake target. Choose an installed APK or Auto mode."
+msgstr "唤醒目标无效。请选择已安装的应用或「自动」模式。"
+
+msgid "The selected wake target is not installed on the Portal (%s). Choose an installed APK or use Auto mode."
+msgstr "所选唤醒目标未安装在 Portal 上（%s）。请选择已安装的应用或使用「自动」模式。"
+
+msgid "No installed APKs found; jailbreak the Portal first."
+msgstr "未找到已安装 APK；请先对 Portal 执行越狱。"
+
+msgid "Failed to query installed APKs: %s"
+msgstr "查询已安装 APK 失败：%s"
+
+msgid "Cannot verify installed APKs while the Portal is offline; an uninstalled wake target will keep the stock screen."
+msgstr "Portal 离线时无法核验已安装 APK；若所配目标未安装，将保持索尼原厂界面。"

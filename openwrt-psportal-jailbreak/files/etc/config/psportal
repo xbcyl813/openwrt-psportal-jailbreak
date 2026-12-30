@@ -148,8 +148,17 @@ config global 'global'
 	option auto_install_console '1'
 	# wake_target_enable=1: on Portal wake-up or when Sony qmaster home (the
 	# blue circular Portal screen) takes over, device-side portal-wake-target.sh
-	# launches console_activity instead, without modifying system APKs.
+	# launches the first installed target from the candidate list, without
+	# modifying system APKs or component state.
+	# wake_target:
+	#   auto    (default) try console_activity, then launcher_component;
+	#           if neither app is installed, keep the stock Sony screen.
+	#   console force console_activity
+	#   vulcan  force launcher_component
+	#   custom  force wake_custom_activity (package/Activity)
 	option wake_target_enable '1'
+	option wake_target 'auto'
+	option wake_custom_activity ''
 	option adb_key '/usr/share/psportal/adbkey'
 	# gate_on_ready=1: when psportal-status reports live jailbreak readiness in
 	# the current Portal boot cycle, serve a local ready page instead of the

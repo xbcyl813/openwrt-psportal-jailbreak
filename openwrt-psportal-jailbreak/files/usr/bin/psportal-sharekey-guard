@@ -1,7 +1,7 @@
 #!/bin/sh
 # Router-side keeper for device-side PS Portal shell listeners:
 #   portal-sharekey.sh     -- DualSense Share (BTN_SELECT) -> Vulcan launcher
-#   portal-wake-target.sh  -- wake / qmaster home -> Portal Console (optional)
+#   portal-wake-target.sh  -- wake / qmaster home -> installed target (optional)
 #
 # PS Portal performs a framework-level "soft reboot" (Sony splash -> sign-in
 # screen) some seconds after a jailbreak. That kills every shell process on the
@@ -19,14 +19,16 @@ STATE=/tmp/psportal/portal_state.json
 SHARE_DIR=/usr/share/psportal
 SHARE="$SHARE_DIR/portal-sharekey.sh"
 WAKE="$SHARE_DIR/portal-wake-target.sh"
+LOCAL_CONF=/tmp/psportal/wake-targets.conf
+REMOTE_CONF=/data/local/tmp/portal-wake-targets.conf
 LOG=/tmp/psportal/sharekey_guard.log
 INTERVAL=10
 GATE_MAX_AGE=30
 
-wake_enable=$(uci -q get psportal.global.wake_target_enable 2>/dev/null || :)
-[ -n "$wake_enable" ] || wake_enable="1"
-console_activity=$(uci -q get psportal.global.console_activity 2>/dev/null || :)
-[ -n "$console_activity" ] || console_activity="cn.axi.psportal/.PortalLauncherActivity"
+. "$SHARE_DIR/portal-wake-targets.sh"
+wake_enable="1"
+wake_mode="auto"
+mkdir -p "$(dirname "$LOCAL_CONF")" 2>/dev/null || :
 
 log() {
 	local msg="[$(date '+%H:%M:%S')] $*"
@@ -65,14 +67,45 @@ daemon_alive() {
 
 target_list() {
 	echo "portal-sharekey.sh"
-	if [ "$wake_enable" != "0" ] && [ -s "$WAKE" ]; then
+	if [ "$wake_enable" != "0" ] && [ -s "$WAKE" ] && [ -s "$LOCAL_CONF" ]; then
 		echo "portal-wake-target.sh"
+	fi
+}
+
+# Refresh the device-side candidate list from UCI. With wake_target=auto this
+# contains Console then Vulcan; the device picks whichever is installed.
+# Changing UCI takes effect on the next guard cycle without re-jailbreaking.
+sync_wake_targets() {
+	local dev="$1" ip="$2" remote pid local_data
+	wake_enable=$(uci -q get psportal.global.wake_target_enable 2>/dev/null || :)
+	[ -n "$wake_enable" ] || wake_enable="1"
+	wake_mode=$(wake_target_mode)
+	: > "$LOCAL_CONF"
+	if [ "$wake_enable" != "0" ]; then
+		wake_target_candidates > "$LOCAL_CONF"
+	fi
+	if [ "$wake_enable" = "0" ] || [ ! -s "$LOCAL_CONF" ]; then
+		pid=$(pid_of "$dev" "portal-wake-target.sh")
+		if [ -n "$pid" ] && daemon_alive "$dev" "portal-wake-target.sh"; then
+			adb_cmd "$dev" shell "kill -9 $pid >/dev/null 2>&1; rm -f /data/local/tmp/portal-wake-target.pid /data/local/tmp/portal-wake-target.log" >/dev/null
+			log "Stopped wake-to-target daemon on $ip (wake_enable=$wake_enable, mode=$wake_mode)"
+		fi
+		return 0
+	fi
+	remote=$(adb_cmd "$dev" shell cat "$REMOTE_CONF" 2>/dev/null | tr -d '\r')
+	local_data=$(tr -d '\r' < "$LOCAL_CONF")
+	if [ "$remote" != "$local_data" ]; then
+		if adb -s "$dev" push "$LOCAL_CONF" "$REMOTE_CONF" >/dev/null 2>&1; then
+			adb_cmd "$dev" shell chmod 644 "$REMOTE_CONF" >/dev/null
+			log "Updated wake-to-target candidates on $ip (mode=$wake_mode)"
+			restart_daemon "$ip" "portal-wake-target.sh" || :
+		fi
 	fi
 }
 
 restart_daemon() {
 	local ip="$1" dev="${1}:5555" name="$2"
-	local script holder old new gpid i=0 ok=0 args=""
+	local script holder old new gpid i=0 ok=0
 	[ "$name" = "portal-wake-target.sh" ] && script="$WAKE" || script="$SHARE"
 	[ -s "$script" ] || return 1
 	holder="/tmp/psportal/guard.holder.${ip}.$(basename "$name" .sh)"
@@ -87,8 +120,10 @@ restart_daemon() {
 			while read -r gpid; do
 				[ -n "$gpid" ] && adb_cmd "$dev" shell "kill -9 $gpid" >/dev/null
 			done
-	else
-		args=" $console_activity"
+	elif [ -s "$LOCAL_CONF" ]; then
+		adb_cmd "$dev" shell rm -f "$REMOTE_CONF" >/dev/null
+		adb -s "$dev" push "$LOCAL_CONF" "$REMOTE_CONF" >/dev/null 2>&1 || :
+		adb_cmd "$dev" shell chmod 644 "$REMOTE_CONF" >/dev/null
 	fi
 	adb_cmd "$dev" shell rm -f "$(pid_file "$name")" "$(log_file "$name")" >/dev/null
 	if ! adb -s "$dev" push "$script" "/data/local/tmp/$name" >/dev/null 2>&1; then
@@ -99,7 +134,7 @@ restart_daemon() {
 	# Keep the adb channel open in the background (same proven scheme as
 	# psportal-postroot): killing adb makes adbd reap the detached child,
 	# while setsid -d alone cannot survive without a live session.
-	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/$name$args </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
+	( adb -s "$dev" shell "setsid -d /system/bin/sh /data/local/tmp/$name </dev/null >/dev/null 2>&1" </dev/null >/dev/null 2>&1 ) &
 	echo $! > "$holder"
 	while [ "$i" -lt 6 ]; do
 		sleep 1
@@ -133,6 +168,7 @@ while :; do
 				dev="${ip}:5555"
 				if adb connect "$dev" >/dev/null 2>&1 &&
 					adb_cmd "$dev" shell true >/dev/null; then
+					sync_wake_targets "$dev" "$ip"
 					for name in $(target_list); do
 						if ! daemon_alive "$dev" "$name"; then
 							if ! restart_daemon "$ip" "$name"; then

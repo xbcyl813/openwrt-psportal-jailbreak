@@ -220,18 +220,42 @@ if [ "$auto_console" != "0" ]; then
 			"[ -s /usr/share/psportal/portal-sharekey.sh ]"
 		check "Share-key guardian watcher running" \
 			"ps -w 2>/dev/null | grep -q '[p]sportal-sharekey-guard'"
-		wake_enable=$(uci -q get "${CONF}.global.wake_target_enable" 2>/dev/null || :)
-		[ -n "$wake_enable" ] || wake_enable="1"
-		if [ "$wake_enable" != "0" ]; then
-			check "Wake-to-Console listener script present" \
-				"[ -s /usr/share/psportal/portal-wake-target.sh ]"
-		fi
 	else
 		echo "[INFO] PS Portal Console APK not uploaded (optional; auto-install will skip it)"
 	fi
 fi
 if [ "$auto_launcher" != "0" ] || [ "$auto_console" != "0" ]; then
 	check "post-root watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-postroot'"
+fi
+
+echo ""
+echo "=== WAKE-TO-TARGET (OPTIONAL) ==="
+wake_enable=$(uci -q get "${CONF}.global.wake_target_enable" 2>/dev/null || :)
+[ -n "$wake_enable" ] || wake_enable="1"
+wake_mode=$(uci -q get "${CONF}.global.wake_target" 2>/dev/null || :)
+[ -n "$wake_mode" ] || wake_mode="auto"
+wake_custom=$(uci -q get "${CONF}.global.wake_custom_activity" 2>/dev/null || :)
+echo "[INFO] wake_target_enable: $wake_enable (mode=$wake_mode)"
+check "wake_target mode is auto/console/vulcan/custom" \
+	"[ '$wake_mode' = 'auto' ] || [ '$wake_mode' = 'console' ] || [ '$wake_mode' = 'vulcan' ] || [ '$wake_mode' = 'custom' ]"
+valid_wake_custom() {
+	case "$wake_custom" in
+		[A-Za-z0-9_.-]*/[A-Za-z0-9_.$]*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+if [ "$wake_mode" = "custom" ]; then
+	check "wake_custom_activity uses package/Activity format" valid_wake_custom
+fi
+if [ "$wake_enable" != "0" ]; then
+	check "Wake-to-target listener and candidate helper present" \
+		'[ -s /usr/share/psportal/portal-wake-target.sh ] && [ -f /usr/share/psportal/portal-wake-targets.sh ]'
+	check "Installed-APK enumeration helper present" \
+		'[ -x /usr/bin/psportal-wake-apps ]'
+	if [ -s /tmp/psportal/wake-targets.conf ]; then
+		echo "[INFO] active wake candidates (priority order):"
+		sed 's/^/       /' /tmp/psportal/wake-targets.conf
+	fi
 fi
 
 echo ""

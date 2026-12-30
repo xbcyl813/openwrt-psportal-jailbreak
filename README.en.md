@@ -5,7 +5,7 @@
 > Bringing the [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) temporary root chain for PlayStation Portal onto an OpenWrt router: no ESP32-C3 or Windows hotspot, no WiFi/SSID created — only the Portal's DNS/NTP is isolated and its WAN access is controlled by MAC.
 
 [![Build openwrt-psportal-jailbreak](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml/badge.svg)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/actions/workflows/build.yml)
-[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.3)
+[![Release v0.1.4](https://img.shields.io/badge/release-v0.1.4-blue)](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases/tag/v0.1.4)
 
 Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, with a separate Simplified Chinese language pack `luci-i18n-psportal-jailbreak-zh-cn`. Upstream asset sync history is recorded in [`UPSTREAM.json`](UPSTREAM.json).
 
@@ -19,7 +19,7 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 - **Coexistence with `luci-app-switch2-block`**: init order `S95switch2-block` → `S96openwrt-psportal-jailbreak`; `spoof_ip` automatically avoids the other plugin's address, and shared service narrowing settings are not overwritten.
 - **Automatic app installation after jailbreak**: over a paired `adbkey` on `TCP:5555`, installs **Vulcan Launcher** (`dev.vulcanlauncher`) and **PS Portal Console** (`cn.axi.psportal`, see [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console)). Two independent switches are on by default and at least one must stay on; **the upstream `rc.sh` is not modified**.
 - **Share button returns to Vulcan**: the DualSense Share button (`BTN_SELECT`) launches Vulcan from foreground apps such as Console. The device-side `portal-sharekey.sh` matches `Wireless Controller` exactly and reopens `getevent` every 10 seconds; the router-side `psportal-sharekey-guard` redeploys automatically about 10 seconds after a Portal framework soft-restart (Sony Logo → login screen).
-- **Wake straight to PS Portal Console**: with `wake_target_enable=1` (default), the device-side `portal-wake-target.sh` watches screen wake-ups and the foreground Activity; as soon as Sony's stock `com.playstation.qlite.qmaster` home (the blue circular Portal screen) appears, it launches `console_activity` (default `cn.axi.psportal/.PortalLauncherActivity`) instead. No system APK or component state is modified; set `wake_target_enable=0` to disable.
+- **Wake straight to an installed app (no hardcoded package, single app-name dropdown)**: with `wake_target_enable=1` (default), the device-side `portal-wake-target.sh` watches screen wake-ups and the foreground Activity; as soon as Sony's stock `com.playstation.qlite.qmaster` home (the blue circular Portal screen) appears, it launches the first candidate from the router-generated UCI list that is actually installed and launchable on the device. No system APK or component state is modified. LuCI exposes a single "App to open after wake-up" dropdown with `Disabled (keep stock screen)`, `Auto (detect installed app)` (Console first, then Vulcan), and **every third-party APK installed on the Portal after jailbreaking, shown by its real display name + package**. `psportal-wake-apps` queries `pm list packages -3`, launcher components and each APK's real label via `resources.arsc` / `labelRes` over ADB (e.g. "Portal 控制台", "Vulcan", "月光·阿西西", "遥光"), caching by APK path and `labelRes` in `/tmp/psportal/wake-app-labels.json`. Picking an app writes `wake_target=custom` + `wake_custom_activity`; choosing Disabled writes `wake_target_enable=0`. When the installed list is available, a stale uninstalled target is marked "current setting, not installed" and saving is blocked; when the Portal is offline, verification is skipped with a warning. The page does not query ADB on load — the saved target's display name is restored from the local `/tmp/psportal/wake-app-labels.json` cache; only clicking "Refresh installed APKs" enumerates the device (the button and dropdown enter a busy state during the query), and that button is only usable when the Portal is jailbroken and on the router's network.
 - **Live readiness gate**: `psportal-status` evaluates L0–L3 every 6 seconds and atomically writes `/tmp/psportal/portal_state.json`. When ready, `info.json` returns a valid signed 6.0.0 manifest so the Portal considers itself up to date and stops showing update or "no internet connection" prompts. After a Portal reboot, `ready=false` restores the jailbreak page — **the jailbreak must be run again; there is no persistent bypass**.
 - **APK delivery from the plugin**: LuCI same-origin `POST /cgi-bin/psportal-deliver`, relayed via `/tmp/psportal` tmpfs, then `adb push` + `pm install -r`. Works over HTTP and HTTPS, 200 MB limit, temporary files on both ends are cleaned up in `finally`, and **APKs never touch overlay flash**.
 - **Local TLS leaf renewal**: after caching the public eMudhra signing chain from mitmproxy v12.3.1 once (SHA-256 pinned), the router can re-mint a 365-day leaf fully offline, automatically or on demand, with double backups, SAN/key-pair verification, automatic rollback and manifest refresh — no PC rebuild needed.
@@ -120,7 +120,7 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 
 ## UI and Configuration
 
-- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, runtime asset check in the environment status, APK delivery and self-test.
+- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), post-jailbreak auto-install, wake-to-target app (single dropdown: disabled / auto / installed app names) and "Refresh installed APKs" button (queries ADB only when clicked, with a busy state and availability note; page loads restore the current app name from the local cache), runtime asset check in the environment status, APK delivery and self-test.
 - **"Detailed Blocking Rules" tab**: all domain/IP lists and anti-bypass switches from the section above, automatically greyed out according to `net_mode` with an indication of the active scope.
 - **"Region Code & Channels (Optional)" tab**: the default-off `region_uc4` switch and status/preview/apply/restore tools, described below.
 - **"TLS Certificate Renewal" tab**: auto-renew switch and threshold, signing chain installation and manual renewal tools, described below.
@@ -133,7 +133,7 @@ Open **Settings → System → Software Update → View Details → Jailbreak**.
 - Rule lists: `trigger_domain`, `blocked_domain`, `doh_domain`, `doh_ip`, `block_ip`
 - Chain and assets: `auto_chain`, `www`, `www_legacy`, `jwt`, `cert`, `key`, `adb_key`, `state_dir`, `apk`, `gate_on_ready`
 - Certificate renewal: `cert_auto_renew` (default `1`), `cert_renew_days` (default `30`), `cert_chain` (default `/etc/psportal/certs/emudhra_chain.pem`)
-- Post-processing: `auto_install_launcher`, `launcher_component`, `console_apk`, `console_package`, `console_activity`, `auto_install_console`, `wake_target_enable` (default `1`)
+- Post-processing: `auto_install_launcher`, `launcher_component`, `console_apk`, `console_package`, `console_activity`, `auto_install_console`, `wake_target_enable` (default `1`), `wake_target` (default `auto`; `console` / `vulcan` / `custom`), `wake_custom_activity` (chosen app's `package/Activity`, written automatically by the single dropdown; legacy `console` / `vulcan` values remain supported in UCI)
 - Region code (default `0`): `region_uc4`, `region_backup_dir` (default `/etc/psportal/region-backup`)
 
 Example of adding a hardcoded Sony CDN IP (query the current official resolution using the main LAN DNS, add as needed, then rerun `psportal-setup`):
@@ -194,7 +194,8 @@ flowchart LR
 | `psportal-assets --dir DIR` | Verify and install private keys/APKs, inject the public key, refresh the manifest |
 | `psportal-status --once\|--watch\|--json` | L0–L3 readiness evaluation; writes `/tmp/psportal/portal_state.json` |
 | `psportal-postroot --watch` | Wait for temporary root and auto-install enabled apps over ADB |
-| `psportal-sharekey-guard` | Router-side keepalive for the device-side Share button and wake-to-Console listeners |
+| `psportal-sharekey-guard` | Router-side keepalive for the device-side Share button and wake-to-target listeners, syncing candidate targets from UCI |
+| `psportal-wake-apps` | Enumerates every third-party APK, launcher component and real display name installed on the Portal over ADB (`resources.arsc` / `labelRes`, cached; JSON for the single LuCI dropdown) |
 | `psportal-deliver-apk --ip IP --size N < app.apk` | Deliver and install an APK over stdin (`--token` prints the local token) |
 | `psportal-region --status\|--dry-run\|--apply\|--restore\|--finish\|--cancel` | Optional region tool (default off; `--apply` requires `region_uc4=1`; apply/restore run via the bundled root hook on the next jailbreak) |
 | `psportal-cert --status\|--install-chain\|--renew\|--auto\|--watch` | Local TLS leaf status, signing chain cache, manual/auto renewal and 6h watcher |
@@ -231,11 +232,12 @@ CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, An
 
 ## Notes
 
-1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening and wake-to-Console redirection via `psportal-sharekey-guard`.
+1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening and wake-to-target redirection via `psportal-sharekey-guard`.
 2. **Configure before enabling**: the service refuses to start without a valid `portal_mac`; `postinst` also disables the service by default.
 3. **opkg full-package upgrades**: `prerm` resets `enabled` and removes the `br-lan` alias. Back up `/etc/config/psportal` beforehand, restore it afterwards, and rerun `psportal-setup`.
 4. **Router clock and certificate validity**: certificate validation requires a correct system time; an unsynchronized clock breaks TLS verification. The leaf is valid for 365 days (currently until 2027-12-24 GMT). Install the signing chain and enable auto-renew at least 30 days ahead; `server.pem` and `leaf_key.pem` must remain a matching pair.
-5. This project is intended only for personally owned devices and technical research; comply with local laws and regulations and Sony's terms.
+5. **Wake target is independent of the app list refresh**: the chosen wake target is persisted in UCI and survives plugin restarts and page reloads without requiring a list refresh. If that APK is later uninstalled on the Portal, the device-side daemon skips it and keeps the stock screen — refresh the list and pick an installed app instead.
+6. This project is intended only for personally owned devices and technical research; comply with local laws and regulations and Sony's terms.
 
 ---
 
