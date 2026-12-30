@@ -13,74 +13,53 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 
 # Features
 
-## 1. Network Isolation and Blocking
+## Network Isolation and Blocking
 
-### 1.1 Overall behavior
-Assigns DNS/NTP and controls WAN access for the Portal MAC only, creates no WiFi/SSID, and leaves other LAN devices and LuCI untouched. Trigger domains, Sony/DoH domains, direct DoH IPs and custom blocked IPs are pre-populated and editable as needed, and coexist with `luci-app-switch2-block`.
+- **Overall behavior**: assigns DNS/NTP and controls WAN access for the Portal MAC only, creates no WiFi/SSID, and leaves other LAN devices and LuCI untouched. Trigger domains, Sony/DoH domains, direct DoH IPs and custom blocked IPs are pre-populated and editable as needed, and coexist with `luci-app-switch2-block`.
+- **Defaults and constraints**: disabled on install until a Portal MAC is entered; offers "Block all WAN" (default, prevents OTA after jailbreak) and "Block Sony/DoH only" (allows third-party streaming tools online).
 
-### 1.2 Defaults and constraints
-Disabled on install until a Portal MAC is entered; offers "Block all WAN" (default, prevents OTA after jailbreak) and "Block Sony/DoH only" (allows third-party streaming tools online).
+## Jailbreak Chain and Readiness Gate
 
-## 2. Jailbreak Chain and Readiness Gate
+- **Overall behavior**: automatically selects the chain matching the firmware version reported by the Portal's update check, or pins a single chain manually. Once ready, the router serves a locally signed update manifest so the Portal considers itself up to date and stops showing update or "no internet connection" prompts.
+- **Defaults and constraints**: a full Portal reboot requires jailbreaking again; there is no persistent bypass.
 
-### 2.1 Overall behavior
-Automatically selects the chain matching the firmware version reported by the Portal's update check, or pins a single chain manually. Once ready, the router serves a locally signed update manifest so the Portal considers itself up to date and stops showing update or "no internet connection" prompts.
+## Runtime Assets and APK Delivery
 
-### 2.2 Defaults and constraints
-A full Portal reboot requires jailbreaking again; there is no persistent bypass.
+- **Overall behavior**: ADB keys, TLS leaf certificate/key and Android APKs are supplied by the user and verified for pairing and integrity before installation; none of them are included in public packages. The "Runtime Assets" tab manages them one row per asset under Keys and APKs, combining status, file upload and — for APKs — upstream version notices with online install/update; an APK can be installed online even if no local copy has been uploaded yet. The router periodically checks upstream releases for both PS Portal Console and Vulcan Launcher, verifies the release digest and APK identifiers, backs up the old APK and replaces the router copy, and also installs on the device when the Portal is ready. APKs can also be delivered and installed from LuCI through tmpfs (200 MB limit), never touching router overlay flash.
+- **Defaults and constraints**: online install/update is always an explicit user action; the backend only notifies and never modifies the upstream jailbreak script. The two independent post-jailbreak auto-install switches for Vulcan Launcher and PS Portal Console both default to off — neither APK is required, and both can be installed at any time after jailbreaking from the "Runtime Assets" tab. Enabling either switch verifies that its configured GitHub upstream release is still valid before saving and before post-root installation; an invalid upstream is refused or skipped, and if no APK has been uploaded it is fetched from the verified upstream.
 
-## 3. Runtime Assets and APK Delivery
+## Wake-to-Target and Share Button
 
-### 3.1 Overall behavior
-ADB keys, TLS leaf certificate/key and Android APKs are supplied by the user and verified for pairing and integrity before installation; none of them are included in public packages. The "Runtime Assets" tab manages them one row per asset under Keys and APKs, combining status, file upload and — for APKs — upstream version notices with online install/update; an APK can be installed online even if no local copy has been uploaded yet. The router periodically checks upstream releases for both PS Portal Console and Vulcan Launcher, verifies the release digest and APK identifiers, backs up the old APK and replaces the router copy, and also installs on the device when the Portal is ready. APKs can also be delivered and installed from LuCI through tmpfs (200 MB limit), never touching router overlay flash.
+- **Overall behavior**: no hardcoded package, no modification of system APKs or component state, and no change to the Portal button's PSN sign-in behavior. On screen wake-up, when the stock Sony home screen appears, the device launches the first candidate from the router's UCI list that is actually installed and launchable. The DualSense Share button returns to Vulcan from foreground apps such as Console, and its listener is restored automatically after a framework soft-restart.
+- **Configuration**: one "App to open after wake-up" dropdown covers `Disabled (keep stock screen)`, `Auto (Console first, then Vulcan)`, and every third-party APK installed after jailbreaking, shown by its real display name. Installed APKs are queried over ADB automatically on page load; the "Refresh installed APKs" button to the right of the dropdown re-queries at any time, with a busy state during the query, and its availability note ("The refresh button is only available when the Portal host is jailbroken and connected to the router network.") is merged into the setting description.
+- **Defaults and constraints**: the target is stored in UCI and survives plugin restarts and page reloads; an uninstalled target cannot be saved, and at runtime the device falls back to the stock screen.
 
-### 3.2 Defaults and constraints
-Online install/update is always an explicit user action; the backend only notifies and never modifies the upstream jailbreak script. The two independent post-jailbreak auto-install switches for Vulcan Launcher and PS Portal Console both default to off — neither APK is required, and both can be installed at any time after jailbreaking from the "Runtime Assets" tab. Enabling either switch verifies that its configured GitHub upstream release is still valid before saving and before post-root installation; an invalid upstream is refused or skipped, and if no APK has been uploaded it is fetched from the verified upstream.
+## Region Code and Channels (Optional)
 
-## 4. Wake-to-Target and Share Button
+- **Overall behavior**: view status and preview changes read-only before applying manually. Applying makes double-ended SHA256-verified backups, changes only 3 region bytes, runs via the temporary root hook on the next jailbreak, and verifies the result with automatic rollback on failure. Restore is available at any time and is required before official system updates.
+- **Defaults and constraints**: disabled by default, never triggered automatically.
 
-### 4.1 Overall behavior
-No hardcoded package, no modification of system APKs or component state, and no change to the Portal button's PSN sign-in behavior. On screen wake-up, when the stock Sony home screen appears, the device launches the first candidate from the router's UCI list that is actually installed and launchable. The DualSense Share button returns to Vulcan from foreground apps such as Console, and its listener is restored automatically after a framework soft-restart.
+## Local TLS Renewal
 
-### 4.2 Configuration
-One "App to open after wake-up" dropdown covers `Disabled (keep stock screen)`, `Auto (Console first, then Vulcan)`, and every third-party APK installed after jailbreaking, shown by its real display name. Installed APKs are queried over ADB automatically on page load; the "Refresh installed APKs" button to the right of the dropdown re-queries at any time, with a busy state during the query, and its availability note ("The refresh button is only available when the Portal host is jailbroken and connected to the router network.") is merged into the setting description.
+- **Overall behavior**: after installing and verifying the signing chain once, the router can re-mint the leaf certificate fully offline, automatically or on demand, with backups, key/SAN verification, manifest refresh and automatic rollback — no PC rebuild needed.
 
-### 4.3 Defaults and constraints
-The target is stored in UCI and survives plugin restarts and page reloads; an uninstalled target cannot be saved, and at runtime the device falls back to the stock screen.
+## Self-Check
 
-## 5. Region Code and Channels (Optional)
-
-### 5.1 Overall behavior
-View status and preview changes read-only before applying manually. Applying makes double-ended SHA256-verified backups, changes only 3 region bytes, runs via the temporary root hook on the next jailbreak, and verifies the result with automatic rollback on failure. Restore is available at any time and is required before official system updates.
-
-### 5.2 Defaults and constraints
-Disabled by default, never triggered automatically.
-
-## 6. Local TLS Renewal
-
-### 6.1 Overall behavior
-After installing and verifying the signing chain once, the router can re-mint the leaf certificate fully offline, automatically or on demand, with backups, key/SAN verification, manifest refresh and automatic rollback — no PC rebuild needed.
-
-## 7. Self-Check
-
-### 7.1 Overall behavior
-Read-only checks of DNS, ports, service liveness, firewall policy, coexistence, post-install apps, readiness gate, APK delivery, certificate validity and wake target, adapted to the selected isolation mode, with PASS/FAIL/WARN/INFO output.
-
-### 7.2 Defaults and constraints
-Runs at any time regardless of unsaved form drafts; reflects the currently applied router state.
+- **Overall behavior**: read-only checks of DNS, ports, service liveness, firewall policy, coexistence, post-install apps, readiness gate, APK delivery, certificate validity and wake target, adapted to the selected isolation mode, with PASS/FAIL/WARN/INFO output.
+- **Defaults and constraints**: runs at any time regardless of unsaved form drafts; reflects the currently applied router state.
 
 ---
 
-## 8. Network Isolation: Modes and Blocking Rules
+## Network Isolation: Modes and Blocking Rules
 
-### 8.1 Two operating modes (`net_mode`)
+### Two operating modes (`net_mode`)
 
 | Mode | WAN behavior | Use case |
 |---|---|---|
 | `block_wan` (default) | Drops all WAN forwarding and IPv6 ICMPv6 by MAC (fw4/nftables or fw3/iptables), keeps LAN communication | Strictest protection: absolutely no OTA after jailbreak |
 | `dns_redirect` (90DNS-style bypass) | Blocks only Sony / DoH domains and anti-bypass traffic; other domains pass through to WAN | Needed for third-party streaming tools such as Steam Link, Moonlight or RemoteLight |
 
-### 8.2 Detailed blocking rules ("Detailed Blocking Rules" tab in LuCI)
+### Detailed blocking rules ("Detailed Blocking Rules" tab in LuCI)
 
 | Rule category | UCI key | Initial default | Handling |
 |---|---|---|---|
@@ -93,25 +72,19 @@ Runs at any time regardless of unsaved form drafts; reflects the currently appli
 
 All default lists are explicitly pre-populated in `/etc/config/psportal` and can be edited in the UI; existing configurations are migrated automatically on the first `psportal-setup` run (old `block_domain` becomes `doh_domain`). Rules apply only to the Portal's dedicated DNS channel and `portal_mac`, not to the main `dnsmasq` used by other LAN devices.
 
-### 8.3 Resilience and Boundaries
+### Resilience and Boundaries
 
-#### 8.3.1 Sony changing domains does not defeat blocking
-`info.json` is served from a locally signed JWT on the router and never fetched from Sony; `blocked_domain` includes root suffix wildcards such as `playstation.net` / `sony.com`, so new subdomains also resolve to `127.0.0.1`; all 4 trigger domains are answered locally and cannot be used as a dynamic delivery channel. Keep those root suffixes — do not reduce them to specific hostnames.
-
-#### 8.3.2 `dns_redirect` is still a blacklist model
-It cannot enumerate every DoH endpoint, dynamic Akamai/AWS CDN IP, unlisted update domain, or IP-literal update endpoint in firmware. Direct-IP endpoints must be added via `list block_ip`, and broad CDN ranges should be avoided (measured: `ca.account.sony.com` and `api.steampowered.com` share IP `23.210.216.138`). For "never update", use the default `block_wan`.
-
-#### 8.3.3 Streaming scope
-Official PS5 streaming and PSN sign-in depend on PlayStation domains and remain unavailable under `dns_redirect`; the mode mainly targets third-party streaming tools.
-
-#### 8.3.4 MAC binding
-All firewall rules are keyed on `portal_mac`. If changing the AP, bridging method, or dock Ethernet port changes the MAC, re-check `portal_mac` and rerun `psportal-setup`.
+- **Sony changing domains does not defeat blocking**: `info.json` is served from a locally signed JWT on the router and never fetched from Sony; `blocked_domain` includes root suffix wildcards such as `playstation.net` / `sony.com`, so new subdomains also resolve to `127.0.0.1`; all 4 trigger domains are answered locally and cannot be used as a dynamic delivery channel. Keep those root suffixes — do not reduce them to specific hostnames.
+- **`dns_redirect` is still a blacklist model**: it cannot enumerate every DoH endpoint, dynamic Akamai/AWS CDN IP, unlisted update domain, or IP-literal update endpoint in firmware. Direct-IP endpoints must be added via `list block_ip`, and broad CDN ranges should be avoided (measured: `ca.account.sony.com` and `api.steampowered.com` share IP `23.210.216.138`). For "never update", use the default `block_wan`.
+- **Streaming scope**: official PS5 streaming and PSN sign-in depend on PlayStation domains and remain unavailable under `dns_redirect`; the mode mainly targets third-party streaming tools.
+- **MAC binding**: all firewall rules are keyed on `portal_mac`. If changing the AP, bridging method, or dock Ethernet port changes the MAC, re-check `portal_mac` and rerun `psportal-setup`.
 
 ---
 
-## 9. Installation and Deployment
+## Installation and Deployment
 
-### 9.1 Download the release package
+### 1. Download the release package
+
 Get the platform zip from [Releases](https://github.com/xbcyl813/openwrt-psportal-jailbreak/releases):
 
 - `openwrt-psportal-jailbreak-24.10.5-ipk.zip`
@@ -119,7 +92,8 @@ Get the platform zip from [Releases](https://github.com/xbcyl813/openwrt-psporta
 
 Each zip contains the main package, the Chinese language package, `SHA256SUMS`, `INSTALL.txt`, `psportal-deps`, and `install.sh`.
 
-### 9.2 Dependencies and installation
+### 2. Dependencies and installation
+
 Hard package dependencies (`Makefile DEPENDS`):
 
 | Package | Dependencies |
@@ -138,7 +112,8 @@ sh install.sh --check    # check dependencies only, install nothing
 
 `luci-app-switch2-block` is a coexistence plugin, **not a dependency**.
 
-### 9.3 Provide private assets (not included in public releases)
+### 3. Provide private assets (not included in public releases)
+
 The public package **does not contain private keys or Android APKs**: `adbkey`, `leaf_key.pem`, `vulcan-launcher.apk`, and optionally `psportal-console.apk`. It includes `server.pem` (certificates only, no private key) and `adbkey.pub`, with `adbPubKey` already injected into both chains' payloads.
 
 Place the private files in a router directory (e.g. `/tmp/psportal-assets`) and run:
@@ -149,7 +124,8 @@ Place the private files in a router directory (e.g. `/tmp/psportal-assets`) and 
 
 You can also upload them in chunks from the LuCI page. `psportal-assets` verifies the `adbkey`/`adbkey.pub` pair, the `server.pem`/`leaf_key.pem` pair, and APK integrity before writing anything, then injects `adbPubKey` and refreshes `manifest.sha256`.
 
-### 9.4 Configure and enable
+### 4. Configure and enable
+
 ```sh
 psportal-setup --mac XX:XX:XX:XX:XX:XX
 # Optional: --spoof-ip IP --portal-ip IP --fw-mode nftables_d|firewall_user \
@@ -159,52 +135,29 @@ psportal-check
 
 Use the Wi-Fi MAC when the Portal connects over Wi-Fi, or the base Ethernet MAC when using the dock's wired connection. The same can be done from the LuCI page.
 
-### 9.5 Trigger on the PS Portal
+### 5. Trigger on the PS Portal
+
 Open **Settings → System → Software Update → View Details → Jailbreak**. After success, install Vulcan Launcher and/or PS Portal Console from the "Runtime Assets" tab as needed, or enable the corresponding optional post-jailbreak auto-install switch on the main page (requires a valid upstream source); in Console, press the DualSense **Share** button (small button to the left of the PS button) to return to Vulcan Launcher.
 
 ---
 
-## 10. UI and Configuration
+## UI and Configuration
 
-### 10.1 LuCI main page
-Enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), optional post-jailbreak auto-install (both off by default; upstream source verified when enabled), wake-to-target app (single dropdown: disabled / auto / installed app names, with the "Refresh installed APKs" button to its right; ADB is queried automatically on page load and re-queried when clicked, with a busy state and the availability note merged into the setting description), 4 key runtime asset checks and readiness details in the environment status (`ADB: Ready | Launcher: Installed | Console: Installed | HOME: Active | Hotkey: Active`), APK delivery and a self-test that runs at any time regardless of unsaved form drafts.
+- **LuCI main page**: enable switch, Portal MAC, LAN / dedicated DNS / Portal IP, network isolation mode, `block_wan` (block the PS Portal's WAN access via firewall), `fw_mode` (fw4 firewall rule write method), optional post-jailbreak auto-install (both off by default; upstream source verified when enabled), wake-to-target app (single dropdown: disabled / auto / installed app names, with the "Refresh installed APKs" button to its right; ADB is queried automatically on page load and re-queried when clicked, with a busy state and the availability note merged into the setting description), 4 key runtime asset checks and readiness details in the environment status (`ADB: Ready | Launcher: Installed | Console: Installed | HOME: Active | Hotkey: Active`), APK delivery and a self-test that runs at any time regardless of unsaved form drafts.
+- **"Detailed Blocking Rules" tab**: all domain/IP lists and anti-bypass switches from the section above, automatically greyed out according to `net_mode` with an indication of the active scope.
+- **"Region Code & Channels (Optional)" tab**: the default-off `region_uc4` switch and status/preview/apply/restore tools, described below.
+- **"TLS Certificate Renewal" tab**: auto-renew switch and threshold, signing chain installation and manual renewal tools, described below.
+- **"Runtime Assets" tab**: summarizes only the 4 required key assets (`Installed keys 4/4`; APKs are optional post-jailbreak installs) and manually refreshes asset and upstream status. Key assets have 4 rows (ADB private/public key, TLS leaf key/certificate chain) with status and upload; APK assets have 2 rows (Vulcan Launcher, Portal Console) combining status, upstream version notice, upload and online install/update, with direct online install even when no local copy has been uploaded and a disabled "Update" button once up to date. Files are installed with correct permissions and the payload public key is refreshed automatically.
 
-### 10.2 "Detailed Blocking Rules" tab
-All domain/IP lists and anti-bypass switches from the section above, automatically greyed out according to `net_mode` with an indication of the active scope.
+### Key UCI options (`/etc/config/psportal`)
 
-### 10.3 "Region Code & Channels (Optional)" tab
-The default-off `region_uc4` switch and status/preview/apply/restore tools, described below.
-
-### 10.4 "TLS Certificate Renewal" tab
-Auto-renew switch and threshold, signing chain installation and manual renewal tools, described below.
-
-### 10.5 "Runtime Assets" tab
-Summarizes only the 4 required key assets (`Installed keys 4/4`; APKs are optional post-jailbreak installs) and manually refreshes asset and upstream status. Key assets have 4 rows (ADB private/public key, TLS leaf key/certificate chain) with status and upload; APK assets have 2 rows (Vulcan Launcher, Portal Console) combining status, upstream version notice, upload and online install/update, with direct online install even when no local copy has been uploaded and a disabled "Update" button once up to date. Files are installed with correct permissions and the payload public key is refreshed automatically.
-
----
-
-## 11. Key UCI options (`/etc/config/psportal`)
-
-### 11.1 Basics
-`enabled`, `portal_mac`, `lan_ip`, `spoof_ip`, `portal_ip`
-
-### 11.2 Isolation policy
-`net_mode`, `block_wan`, `fw_mode`, `block_ext_dns`, `block_dot`, `block_ipv6`
-
-### 11.3 Rule lists
-`trigger_domain`, `blocked_domain`, `doh_domain`, `doh_ip`, `block_ip`
-
-### 11.4 Chain and assets
-`auto_chain`, `www`, `www_legacy`, `jwt`, `cert`, `key`, `adb_key`, `state_dir`, `apk`, `gate_on_ready`
-
-### 11.5 Certificate renewal
-`cert_auto_renew` (default `1`), `cert_renew_days` (default `30`), `cert_chain` (default `/etc/psportal/certs/emudhra_chain.pem`)
-
-### 11.6 Post-processing
-`auto_install_launcher` / `auto_install_console` (both default `0`, optional; upstream source verified when enabled), `launcher_component`, `console_apk`, `console_package`, `console_activity`, `console_update_check` / `vulcan_update_check` (both default `1`, check/notify only), `console_update_interval` (hours, default `12`), `console_update_repo` (default `Axixi2233/psportal-console`), `vulcan_update_repo` (default `krishnanunnir/vulcan-launcher`), `wake_target_enable` (default `1`), `wake_target` (default `auto`; `console` / `vulcan` / `custom`), `wake_custom_activity` (chosen app's `package/Activity`, written automatically by the single dropdown; legacy `console` / `vulcan` values remain supported in UCI)
-
-### 11.7 Region code (default `0`)
-`region_uc4`, `region_backup_dir` (default `/etc/psportal/region-backup`)
+- Basics: `enabled`, `portal_mac`, `lan_ip`, `spoof_ip`, `portal_ip`
+- Isolation policy: `net_mode`, `block_wan`, `fw_mode`, `block_ext_dns`, `block_dot`, `block_ipv6`
+- Rule lists: `trigger_domain`, `blocked_domain`, `doh_domain`, `doh_ip`, `block_ip`
+- Chain and assets: `auto_chain`, `www`, `www_legacy`, `jwt`, `cert`, `key`, `adb_key`, `state_dir`, `apk`, `gate_on_ready`
+- Certificate renewal: `cert_auto_renew` (default `1`), `cert_renew_days` (default `30`), `cert_chain` (default `/etc/psportal/certs/emudhra_chain.pem`)
+- Post-processing: `auto_install_launcher` / `auto_install_console` (both default `0`, optional; upstream source verified when enabled), `launcher_component`, `console_apk`, `console_package`, `console_activity`, `console_update_check` / `vulcan_update_check` (both default `1`, check/notify only), `console_update_interval` (hours, default `12`), `console_update_repo` (default `Axixi2233/psportal-console`), `vulcan_update_repo` (default `krishnanunnir/vulcan-launcher`), `wake_target_enable` (default `1`), `wake_target` (default `auto`; `console` / `vulcan` / `custom`), `wake_custom_activity` (chosen app's `package/Activity`, written automatically by the single dropdown; legacy `console` / `vulcan` values remain supported in UCI)
+- Region code (default `0`): `region_uc4`, `region_backup_dir` (default `/etc/psportal/region-backup`)
 
 Example of adding a hardcoded Sony CDN IP (query the current official resolution using the main LAN DNS, add as needed, then rerun `psportal-setup`):
 
@@ -216,7 +169,7 @@ uci commit psportal && psportal-setup
 
 ---
 
-## 12. Region Code and 5GHz Channels (Optional, Manual)
+## Region Code and 5GHz Channels (Optional, Manual)
 
 The Japanese PS Portal's Wi-Fi country code is determined by the 3-byte region identifier at offset `0x43–0x45` of `/mnt/vendor/persist/.sn.bin` (`JPN → JP`, restricting channels to 36–48/DFS). Changing it to `UC4 → US` per the community dictionary enables channels 149–165 used in mainland China; a reboot is required. This feature is **experimental, disabled by default, and never triggered automatically**:
 
@@ -231,7 +184,7 @@ Risks: warranty, regional regulations and PSN account implications, and reliance
 
 ---
 
-## 13. TLS Certificate and Local Renewal
+## TLS Certificate and Local Renewal
 
 `server.pem` is a 365-day P-256 leaf (`CN=dwc.dl.playstation.net`, 9 SANs) signed by the publicly disclosed eMudhra `EM OV TLS CA - G3C` intermediate from mitmproxy v12.3.1, chaining up to the `emSign Root TLS CA - G3` trusted by the PS Portal. **A self-signed certificate cannot replace it.** When the leaf expires, the Portal WebView fails with `ERR_CERT_DATE_INVALID` and the jailbreak page stops loading.
 
@@ -242,7 +195,7 @@ Risks: warranty, regional regulations and PSN account implications, and reliance
 
 ---
 
-## 14. Network Topology
+## Network Topology
 
 ```mermaid
 flowchart LR
@@ -255,7 +208,7 @@ flowchart LR
 
 ---
 
-## 15. Common Commands
+## Common Commands
 
 | Command | Purpose |
 |---|---|
@@ -275,13 +228,10 @@ flowchart LR
 
 ---
 
-## 16. Building
+## Building
 
-### 16.1 GitHub Actions (automatic on release)
-Publishing a Release or dispatching the workflow with `release_tag` builds the `24.10.5/ipk` and `25.12.7/apk` matrix with SDK caching, runs `check-psportal-ci.py deps` and `zip` gates, and attaches two platform zips to the Release (without overwriting hand-written release notes).
-
-### 16.2 Local Docker
-Requires image `openwrt-sdk-builder:latest` and named volume `pspp-openwrt-sdks`; run `bash build.sh` (add `--sync` to sync upstream assets first).
+- **GitHub Actions (automatic on release)**: publishing a Release or dispatching the workflow with `release_tag` builds the `24.10.5/ipk` and `25.12.7/apk` matrix with SDK caching, runs `check-psportal-ci.py deps` and `zip` gates, and attaches two platform zips to the Release (without overwriting hand-written release notes).
+- **Local Docker**: requires image `openwrt-sdk-builder:latest` and named volume `pspp-openwrt-sdks`; run `bash build.sh` (add `--sync` to sync upstream assets first).
 
 CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, Android APKs, or any `PRIVATE KEY` string; `server.pem` contains certificates only.
 
@@ -304,7 +254,7 @@ CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, An
 
 ---
 
-## 17. Notes
+## Notes
 
 1. **Temporary root lives in memory only**: after a full PS Portal reboot, `TCP:5555` and root access disappear and Settings → Software Update → View Details → Jailbreak must be run again; framework soft-restarts automatically restore Share button listening and wake-to-target redirection via `psportal-sharekey-guard`.
 2. **Configure before enabling**: the service refuses to start without a valid `portal_mac`; `postinst` also disables the service by default.
@@ -315,7 +265,7 @@ CI gates ensure the public tree and zips contain no `adbkey`, `leaf_key.pem`, An
 
 ---
 
-## 18. Credits
+## Credits
 
 - [Sy1ens/qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) — original ESP32-C3 / Windows hotspot jailbreak chain
 - [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console) — PS Portal Console
