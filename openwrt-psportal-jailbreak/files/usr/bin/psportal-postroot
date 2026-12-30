@@ -1,5 +1,5 @@
 #!/bin/sh
-# psportal-postroot -- automatic Vulcan Launcher + PS Portal Console setup after temporary root.
+# psportal-postroot -- optional Vulcan Launcher + PS Portal Console setup after temporary root.
 #
 # Runs as a procd instance alongside pspp_server.py. Watches the server access
 # log for a Jailbreak page load (root_ui.js), resolves the Portal IP from UCI
@@ -76,6 +76,50 @@ resolve_portal_ip() {
 
 port_open() {
 	python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" >/dev/null 2>&1
+}
+
+# An enabled auto-install switch is only honoured while the configured GitHub
+# upstream release is still valid (stable release + matching APK asset + sha256
+# digest). Reused by both post-root installs so a dead/removed upstream never
+# results in a blind or stale APK install.
+upstream_source_ok() {
+	local app="$1" out ver
+	[ -x /usr/bin/psportal-apk-update ] || {
+		log "WARNING: upstream verifier missing; skipping auto-install of $app"
+		return 1
+	}
+	if ! out=$(timeout 45 /usr/bin/psportal-apk-update --app "$app" --verify-source 2>/dev/null); then
+		log "WARNING: upstream source check failed for $app; skipping auto-install ($(echo "$out" | head -c 200))"
+		return 1
+	fi
+	if ! printf '%s\n' "$out" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") else 1)' 2>/dev/null; then
+		log "WARNING: upstream source invalid for $app; skipping auto-install ($(echo "$out" | head -c 200))"
+		return 1
+	fi
+	ver=$(printf '%s\n' "$out" | sed -n 's/.*"remote_version": "\([^"]*\)".*/\1/p')
+	log "upstream source verified for $app (version=${ver:-unknown})"
+	return 0
+}
+
+# If no APK was uploaded on the router, fetch the verified upstream release
+# through psportal-apk-update --apply instead of failing the auto-install.
+ensure_local_apk() {
+	local app="$1" path="$2" out
+	[ -s "$path" ] && return 0
+	[ -x /usr/bin/psportal-apk-update ] || {
+		log "WARNING: $app APK missing at $path and upstream helper unavailable"
+		return 1
+	}
+	if ! out=$(timeout 180 /usr/bin/psportal-apk-update --app "$app" --apply 2>/dev/null); then
+		log "WARNING: failed to fetch $app APK from upstream: $(echo "$out" | head -c 200)"
+		return 1
+	fi
+	[ -s "$path" ] || {
+		log "WARNING: $app APK still missing after upstream download"
+		return 1
+	}
+	log "$app APK fetched from verified upstream: $path"
+	return 0
 }
 
 # `settings put global adb_wifi_enabled 1` restarts adbd on FW 6.0.0/7.3.x,
@@ -189,11 +233,9 @@ deploy_wake_target() {
 
 install_console() {
 	local ip="$1" dev="${1}:5555" rc present cur acc verify acc_ok tries
-	[ "$(uci_get "${CONF}.global.auto_install_console")" != "0" ] || return 0
-	[ -f "$console_apk" ] || {
-		log "console APK not present: $console_apk (skipping optional console)"
-		return 0
-	}
+	[ "$(uci_get "${CONF}.global.auto_install_console")" = "1" ] || return 0
+	upstream_source_ok console || return 0
+	ensure_local_apk console "$console_apk" || return 0
 	[ -f "$MARK_DIR/console.${ip}" ] && {
 		log "console already initialized on $ip"
 		return 0
@@ -289,9 +331,9 @@ install_for_ip() {
 	local ip="$1" connected=0 i=0 rc want_launcher want_console
 	[ -n "$ip" ] || { log "cannot determine Portal IP; aborting post-root install"; return 1; }
 	want_launcher=$(uci_get "${CONF}.global.auto_install_launcher")
-	[ -n "$want_launcher" ] || want_launcher="1"
+	[ -n "$want_launcher" ] || want_launcher="0"
 	want_console=$(uci_get "${CONF}.global.auto_install_console")
-	[ -n "$want_console" ] || want_console="1"
+	[ -n "$want_console" ] || want_console="0"
 	if [ "$want_launcher" = "0" ] && [ "$want_console" = "0" ]; then
 		log "both auto-install options disabled; skipping post-root automation"
 		return 0
@@ -319,9 +361,8 @@ install_for_ip() {
 		log "adb client missing; run preinstall/psportal-deps on the router"
 		return 1
 	fi
-	if [ "$want_launcher" != "0" ] && [ ! -f "$apk" ]; then
-		log "launcher APK missing: $apk"
-		return 1
+	if [ "$want_launcher" != "0" ]; then
+		upstream_source_ok vulcan || want_launcher="0"
 	fi
 
 	i=0
@@ -341,7 +382,9 @@ install_for_ip() {
 	fi
 
 	if [ "$want_launcher" = "0" ]; then
-		log "auto_install_launcher=0; skipping Vulcan Launcher on $ip"
+		log "auto_install_launcher=0 or upstream invalid; skipping Vulcan Launcher on $ip"
+	elif ! ensure_local_apk vulcan "$apk"; then
+		log "WARNING: launcher APK unavailable; skipping Vulcan Launcher on $ip"
 	else
 		pkg=${component%%/*}
 		[ -n "$pkg" ] || pkg="dev.vulcanlauncher"
@@ -419,9 +462,9 @@ scan_once() {
 	local wl wc
 	[ "$(uci_get "${CONF}.global.enabled")" = "1" ] || return 0
 	wl=$(uci_get "${CONF}.global.auto_install_launcher")
-	[ -n "$wl" ] || wl="1"
+	[ -n "$wl" ] || wl="0"
 	wc=$(uci_get "${CONF}.global.auto_install_console")
-	[ -n "$wc" ] || wc="1"
+	[ -n "$wc" ] || wc="0"
 	[ "$wl" = "0" ] && [ "$wc" = "0" ] && return 0
 	[ -f "$ACCESS_LOG" ] || return 0
 

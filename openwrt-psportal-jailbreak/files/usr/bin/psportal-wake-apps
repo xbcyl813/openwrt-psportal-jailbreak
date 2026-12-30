@@ -2,9 +2,10 @@
 """Enumerate third-party APKs installed on the jailbroken PS Portal.
 
 Run on the router. Uses the live ADB 5555 link established after jailbreaking
-to list `pm list packages -3`, resolve each launcher component and read the
-real application label from the APK's resources.arsc (via labelRes), so the
-LuCI wake-target picker can offer every installed app by its display name.
+to list `pm list packages -f -3`, resolve each launcher component and read the
+real display label from the APK's binary AndroidManifest.xml (resolving any
+android:label resource reference through resources.arsc), so the LuCI
+wake-target picker can offer every installed app by its display name.
 
 Output is always a single JSON object on stdout so LuCI's fs.exec can parse it
 even when the Portal is offline / not jailbroken (`ready: false`, `error: ...`).
@@ -208,19 +209,104 @@ def save_cache(cache):
         pass
 
 
-def fetch_label(dev, path, label_res):
-    remote = "unzip -p '" + path + "' resources.arsc | base64 -w 0"
+def _manifest_attr(attrs, pool, resmap, wanted):
+    for aname, dtype, data in attrs:
+        name = pool[aname] if aname < len(pool) else ''
+        rid = resmap[aname] if aname < len(resmap) else 0
+        if name == wanted or (wanted == 'label' and rid == 0x01010001) or (wanted == 'name' and rid == 0x01010003):
+            return dtype, data
+    return None
+
+
+def parse_manifest_label(xml, component):
+    """Return ('string', text) or ('ref', resource_id) for the launcher's label.
+
+    Android displays the launcher activity's label if set, otherwise the
+    application label. `cmd package dump` is NOT suitable for this: its first
+    labelRes may belong to a random activity or be absent altogether.
+    """
+    if len(xml) < 8 or struct.unpack_from('<H', xml, 0)[0] != 0x0003:
+        return '', ''
+    typ, hs, size = struct.unpack_from('<HHI', xml, 0)
+    pos = hs
+    pool = []
+    resmap = []
+    app_label = None
+    act_label = None
+    act_class = component.split('/', 1)[1] if '/' in component else ''
+    while pos + 8 <= min(size, len(xml)):
+        ct, chs, csize = struct.unpack_from('<HHI', xml, pos)
+        if csize < 8 or chs < 8 or pos + csize > len(xml):
+            break
+        if ct == 0x0001 and not pool:
+            pool = _string_pool(xml, pos)
+        elif ct == 0x0180:
+            count = (csize - chs) // 4
+            resmap = list(struct.unpack_from('<%dI' % count, xml, pos + chs)) if count else []
+        elif ct == 0x0102 and chs >= 16:
+            off = pos + chs
+            _ns, name_idx = struct.unpack_from('<II', xml, off)
+            tag = pool[name_idx] if name_idx < len(pool) else ''
+            astart, asize, acount = struct.unpack_from('<HHH', xml, off + 8)
+            ao = off + astart
+            attrs = []
+            for i in range(acount):
+                a = ao + i * asize
+                if a + 20 > pos + csize:
+                    break
+                ans, aname, _araw = struct.unpack_from('<III', xml, a)
+                _vsize, _res0, dtype, data = struct.unpack_from('<HBBI', xml, a + 12)
+                attrs.append((aname, dtype, data))
+            if tag == 'application' and app_label is None:
+                app_label = _manifest_attr(attrs, pool, resmap, 'label')
+            elif tag in ('activity', 'activity-alias') and act_class and act_label is None:
+                act_name = _manifest_attr(attrs, pool, resmap, 'name')
+                cls = ''
+                if act_name and act_name[0] == 0x03 and act_name[1] < len(pool):
+                    cls = pool[act_name[1]]
+                if cls and (cls == act_class or cls.endswith('.' + act_class) or act_class.endswith('.' + cls)):
+                    act_label = _manifest_attr(attrs, pool, resmap, 'label')
+        pos += csize
+    chosen = act_label or app_label
+    if not chosen:
+        return '', ''
+    dtype, data = chosen
+    if dtype == 0x03:  # TYPE_STRING -> index into the XML string pool
+        return ('string', pool[data] if data < len(pool) else '')
+    if dtype == 0x01:  # TYPE_REFERENCE -> Android resource ID in resources.arsc
+        return ('ref', data)
+    return '', ''
+
+
+def _fetch_zip_entry(dev, path, entry):
+    remote = "unzip -p '" + path + "' " + entry + " | base64 -w 0"
     rc, raw, _err = run(['adb', '-s', dev, 'shell', remote], timeout=60)
     if rc != 0 or not raw:
+        return b''
+    try:
+        return base64.b64decode(raw.strip())
+    except Exception:
+        return b''
+
+
+def fetch_label(dev, path, component):
+    """Resolve the display label from the APK's binary AndroidManifest.xml."""
+    xml = _fetch_zip_entry(dev, path, 'AndroidManifest.xml')
+    if not xml:
         return ''
     try:
-        arsc = base64.b64decode(raw.strip())
+        kind, value = parse_manifest_label(xml, component)
     except Exception:
         return ''
-    try:
-        return valid_label(parse_arsc_label(arsc, int(label_res, 16)))
-    except Exception:
-        return ''
+    if kind == 'string':
+        return valid_label(value)
+    if kind == 'ref':
+        arsc = _fetch_zip_entry(dev, path, 'resources.arsc')
+        try:
+            return valid_label(parse_arsc_label(arsc, value))
+        except Exception:
+            return ''
+    return ''
 
 
 def main():
@@ -232,21 +318,17 @@ def main():
 
     dev = ip + ':5555'
     rc, _out, _err = run(['adb', 'connect', dev], timeout=12)
-    # Single ADB round-trip: package name, APK path, launcher component,
-    # labelRes and nonLocalizedLabel for every third-party APK.
+    # Single ADB round-trip: package name, APK path and launcher component
+    # for every third-party APK. Labels are resolved on the router from each
+    # APK's binary AndroidManifest.xml (see fetch_label).
     script = (
-        'd=/data/local/tmp/.psportal-wake-dump.$$\n'
         "pm list packages -f -3 | tr -d '\\r' | while IFS= read -r line; do\n"
         "  p=${line#package:}; path=${p%=*}; pkg=${p##*=}\n"
         '  comp=$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" 2>/dev/null'
         '    | tr -d \'\\r\''
         '    | grep -m1 -E "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.$]+$")\n'
-        '  cmd package dump "$pkg" 2>/dev/null | tr -d \'\\r\' > "$d"\n'
-        "  lr=$(grep -m1 -o 'labelRes=0x[0-9a-fA-F]*' \"$d\" | cut -d= -f2)\n"
-        "  nll=$(grep -m1 -o 'nonLocalizedLabel=\"[^\"]*\"' \"$d\" | cut -d= -f2 | tr -d '\"')\n"
-        "  printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pkg\" \"$path\" \"$comp\" \"$lr\" \"$nll\"\n"
+        "  printf '%s\\t%s\\t%s\\n' \"$pkg\" \"$path\" \"$comp\"\n"
         'done\n'
-        'rm -f "$d"\n'
     )
     rc, raw, err = run(['adb', '-s', dev, 'shell', script], timeout=60)
     text = raw.decode('utf-8', 'replace').replace('\r', '')
@@ -254,14 +336,13 @@ def main():
     seen = set()
     for line in text.splitlines():
         parts = line.split('\t')
-        if len(parts) < 5:
+        if len(parts) < 3:
             continue
-        pkg, path, comp, lr, nll = [x.strip() for x in parts[:5]]
+        pkg, path, comp = [x.strip() for x in parts[:3]]
         if not PKG_RE.match('package:' + pkg) or not COMP_RE.match(comp) or pkg in seen:
             continue
         seen.add(pkg)
-        rows.append({'package': pkg, 'path': path, 'component': comp,
-                     'label_res': lr, 'non_localized': nll})
+        rows.append({'package': pkg, 'path': path, 'component': comp})
     if rc != 0 or not rows:
         emit({'ip': ip, 'ready': False, 'apps': [], 'error':
               ('ADB 5555 not available; jailbreak the Portal first. ' + (err or text or '')).strip()})
@@ -271,17 +352,16 @@ def main():
     apps = []
     for row in rows:
         pkg = row['package']
-        lr = row['label_res']
         cached = cache.get(pkg) or {}
         cached_label = valid_label(cached.get('label'))
-        if lr and cached.get('path') == row['path'] and cached.get('label_res') == lr and cached_label:
+        if cached.get('path') == row['path'] and cached_label:
             label = cached_label
         else:
-            label = fetch_label(dev, row['path'], lr) if lr else ''
+            label = fetch_label(dev, row['path'], row['component'])
             if label:
-                cache[pkg] = {'path': row['path'], 'label_res': lr, 'label': label}
+                cache[pkg] = {'path': row['path'], 'label': label}
         if not label:
-            label = valid_label(row['non_localized']) or pkg
+            label = pkg
         apps.append({'package': pkg, 'component': row['component'], 'label': label})
     apps.sort(key=lambda a: (a['label'], a['package']))
     for pkg in list(cache.keys()):

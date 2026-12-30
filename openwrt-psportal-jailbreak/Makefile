@@ -81,6 +81,8 @@ define Package/openwrt-psportal-jailbreak/install
 	$(INSTALL_BIN) ./files/usr/bin/psportal-deliver-apk $(1)/usr/bin/psportal-deliver-apk
 	$(INSTALL_BIN) ./files/usr/bin/psportal-region $(1)/usr/bin/psportal-region
 	$(INSTALL_BIN) ./files/usr/bin/psportal-cert $(1)/usr/bin/psportal-cert
+	$(INSTALL_BIN) ./files/usr/bin/psportal-apk-update $(1)/usr/bin/psportal-apk-update
+	$(INSTALL_BIN) ./files/usr/bin/psportal-console-update $(1)/usr/bin/psportal-console-update
 	@chmod 700 $(1)/etc/psportal/certs $(1)/etc/psportal/cert-backup
 	$(INSTALL_BIN) ./files/www/cgi-bin/psportal-deliver $(1)/www/cgi-bin/psportal-deliver
 	$(INSTALL_DATA) ./files/usr/share/psportal/pspp_server.py $(1)/usr/share/psportal/pspp_server.py

@@ -68,7 +68,7 @@ evaluate() {
 	mac=$(uci_get "${CONF}.global.portal_mac" | tr 'a-f-' 'A-F:' | tr -d ' ')
 	fixed=$(uci_get "${CONF}.global.portal_ip")
 	want_console=$(uci_get "${CONF}.global.auto_install_console")
-	[ -n "$want_console" ] || want_console="1"
+	[ -n "$want_console" ] || want_console="0"
 	launcher_pkg=$(uci_get "${CONF}.global.launcher_component")
 	launcher_pkg=${launcher_pkg%%/*}
 	[ -n "$launcher_pkg" ] || launcher_pkg="dev.vulcanlauncher"

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Backward-compatible entry point for the Console updater.
+# Both Console and Vulcan Launcher are now handled by psportal-apk-update.
+exec /usr/bin/psportal-apk-update --app console "$@"

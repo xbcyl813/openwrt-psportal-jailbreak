@@ -136,16 +136,35 @@ config global 'global'
 	option cert_chain '/etc/psportal/certs/emudhra_chain.pem'
 	option state_dir '/tmp/psportal'
 	option apk '/usr/share/psportal/vulcan-launcher.apk'
+	# Vulcan Launcher upstream update tracking (notify only by default).
+	option vulcan_update_check '1'
+	option vulcan_update_repo 'krishnanunnir/vulcan-launcher'
 	# auto_install_launcher / auto_install_console: independent post-root ADB
-	# install switches (LuCI). At least one must remain '1'.
-	option auto_install_launcher '1'
+	# install switches (LuCI), both off by default. Both APKs can be installed
+	# at any time after jailbreaking from the Runtime Assets tab. When either
+	# switch is enabled, the corresponding GitHub upstream release is verified
+	# (psportal-apk-update --verify-source) before saving and before post-root
+	# installation; an invalid upstream source causes that auto-install to be
+	# refused/skipped.
+	option auto_install_launcher '0'
 	option launcher_component 'dev.vulcanlauncher/dev.vulcanlauncher.MainActivity'
 	# Optional PS Portal Console (cn.axi.psportal), https://github.com/Axixi2233/psportal-console
-	# Installed and initialized once after temporary root when console_apk is present.
+	# Installed and initialized once after temporary root when auto_install_console=1
+	# and console_apk is present.
 	option console_apk '/usr/share/psportal/psportal-console.apk'
 	option console_package 'cn.axi.psportal'
 	option console_activity 'cn.axi.psportal/.PortalLauncherActivity'
-	option auto_install_console '1'
+	option auto_install_console '0'
+	# Upstream Console update tracking (notify only by default).
+	# console_update_check=1 runs periodic `psportal-console-update --check`
+	# and shows a LuCI notice when a newer GitHub release appears.
+	# Installation is always an explicit user action ("Update Now" in LuCI):
+	# the GitHub asset sha256 digest and APK identifiers are verified, the old
+	# APK is backed up, the router-side file is replaced and, if the Portal is
+	# ready, installed over ADB. Never auto-installs.
+	option console_update_check '1'
+	option console_update_interval '12'
+	option console_update_repo 'Axixi2233/psportal-console'
 	# wake_target_enable=1: on Portal wake-up or when Sony qmaster home (the
 	# blue circular Portal screen) takes over, device-side portal-wake-target.sh
 	# launches the first installed target from the candidate list, without

@@ -11,14 +11,15 @@
  * file.exec sees an empty staging area and silently does nothing. */
 var callUciCommit = rpc.declare({ object: 'uci', method: 'commit', params: ['config'] });
 
-/* Excluded from public-source packages; can be uploaded from the LuCI page. */
+/* Excluded from public-source packages; can be uploaded from the LuCI page.
+ * Ordered as displayed in the Runtime Assets tab: keys first, then APKs. */
 var ASSET_FILES = [
-	{ name: 'adbkey',              group: 'adb' },
-	{ name: 'adbkey.pub',          group: 'adb' },
-	{ name: 'vulcan-launcher.apk', group: 'launcher' },
-	{ name: 'psportal-console.apk', group: 'console', optional: true },
-	{ name: 'leaf_key.pem',        group: 'tls' },
-	{ name: 'server.pem',          group: 'tls' }
+	{ name: 'adbkey',               group: 'keys' },
+	{ name: 'adbkey.pub',           group: 'keys' },
+	{ name: 'leaf_key.pem',         group: 'keys' },
+	{ name: 'server.pem',           group: 'keys' },
+	{ name: 'vulcan-launcher.apk',  group: 'apks', app: 'vulcan' },
+	{ name: 'psportal-console.apk', group: 'apks', optional: true, app: 'console' }
 ];
 /* Multiple of 3 so each base64 chunk decodes standalone without padding. */
 var ASSET_CHUNK_SIZE = 6144;
@@ -40,6 +41,10 @@ return view.extend({
 				/* LuCI fs.read() resolves to the file content string, not an RPC {data} object */
 				var text = (typeof res === 'string') ? res : ((res && res.data) || '');
 				try { return JSON.parse(text || '{}') || {}; }
+				catch (e) { return {}; }
+			}).catch(function() { return {}; }),
+			fs.exec('/usr/bin/psportal-apk-update', ['--app', 'all', '--status']).then(function(res) {
+				try { return JSON.parse((res && res.stdout || '').trim() || '{}') || {}; }
 				catch (e) { return {}; }
 			}).catch(function() { return {}; })
 		]);
@@ -120,8 +125,8 @@ return view.extend({
 		var savedBlockWan = uci.get('psportal', 'global', 'block_wan') || '1';
 		var savedNetMode = uci.get('psportal', 'global', 'net_mode') || 'block_wan';
 		var savedFwMode = uci.get('psportal', 'global', 'fw_mode') || 'nftables_d';
-		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '1';
-		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '1';
+		var savedAutoLauncher = uci.get('psportal', 'global', 'auto_install_launcher') || '0';
+		var savedAutoConsole = uci.get('psportal', 'global', 'auto_install_console') || '0';
 		var savedWakeApp = self.wakeAppCurrentValue('global');
 		var savedGateOnReady = uci.get('psportal', 'global', 'gate_on_ready') || '1';
 		var savedRegionUc4 = uci.get('psportal', 'global', 'region_uc4') || '0';
@@ -134,11 +139,13 @@ return view.extend({
 		var curBlockWan = opts.blockWanOpt ? opts.blockWanOpt.formvalue('global') : savedBlockWan;
 		var curNetMode = opts.netModeOpt ? (opts.netModeOpt.formvalue('global') || savedNetMode) : savedNetMode;
 		var curFwMode = opts.fwModeOpt ? (opts.fwModeOpt.formvalue('global') || savedFwMode) : savedFwMode;
-		var curAutoLauncher = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher;
-		var curAutoConsole = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole;
-		var curWakeApp = opts.wakeAppOpt ? (opts.wakeAppOpt.formvalue('global') || 'auto') : savedWakeApp;
-		var curGateOnReady = opts.gateOnReadyOpt ? opts.gateOnReadyOpt.formvalue('global') : savedGateOnReady;
-		var curRegionUc4 = opts.regionUc4Opt ? opts.regionUc4Opt.formvalue('global') : savedRegionUc4;
+		var curAutoLauncher = String(opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : savedAutoLauncher);
+		var curAutoConsole = String(opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : savedAutoConsole);
+		var formWakeApp = opts.wakeAppOpt ? opts.wakeAppOpt.formvalue('global') : null;
+		var curWakeApp = (formWakeApp === null || formWakeApp === undefined || formWakeApp === '')
+			? savedWakeApp : String(formWakeApp);
+		var curGateOnReady = String(opts.gateOnReadyOpt ? opts.gateOnReadyOpt.formvalue('global') : savedGateOnReady);
+		var curRegionUc4 = String(opts.regionUc4Opt ? opts.regionUc4Opt.formvalue('global') : savedRegionUc4);
 
 		var changes = uci.changes();
 		var hasPending = changes && changes['psportal'] && Object.keys(changes['psportal']).length > 0;
@@ -275,7 +282,6 @@ return view.extend({
 					base += ' ' + _('Current wake target is not installed; keep Auto or pick an installed APK.');
 					hint.style.color = '#a94442';
 				} else {
-					if (!ready) base += ' ' + _('Cannot verify installed APKs while the Portal is offline; an uninstalled wake target will keep the stock screen.');
 					hint.style.color = '#666';
 				}
 				hint.textContent = base;
@@ -317,18 +323,13 @@ return view.extend({
 		this.updateNetworkTabHint(rootEl, isRedirect);
 		var modeWarn = rootEl.querySelector('#psportal-netmode-warning');
 		if (modeWarn) modeWarn.style.display = isRedirect ? 'block' : 'none';
-		var warn = rootEl.querySelector('#psportal-autoinstall-warning');
-		if (warn) {
-			var al = opts.autoLauncherOpt ? opts.autoLauncherOpt.formvalue('global') : '1';
-			var ac = opts.autoConsoleOpt ? opts.autoConsoleOpt.formvalue('global') : '1';
-			warn.style.display = (al === '0' && ac === '0') ? 'block' : 'none';
-		}
 		var checkRow = this.getOptionRow(rootEl, '_check_btn');
 		if (checkRow) {
-			var canCheck = (enabled === '1') && !this.hasUnsavedConfig(opts);
+			/* Self-test is a read-only check of the applied router state;
+			 * form drafts must never disable it. */
 			var btns = checkRow.querySelectorAll('button, input[type="button"]');
 			for (var i = 0; i < btns.length; i++) {
-				this.setButtonDisabledState(btns[i], !canCheck);
+				this.setButtonDisabledState(btns[i], false);
 			}
 		}
 		var regionRow = this.getOptionRow(rootEl, '_region_actions');
@@ -367,19 +368,15 @@ return view.extend({
 	},
 
 	handleCheck: function(opts, isFw4) {
-		if (this.hasUnsavedConfig(opts)) {
-			ui.addNotification(null, E('p', _('Unsaved changes detected. Please click Save & Apply first.')), 'warning');
-			return;
-		}
-		if ((opts.enableOpt ? opts.enableOpt.formvalue('global') : '0') !== '1') {
-			ui.addNotification(null, E('p', _('Enable the plugin and click Save & Apply before running self-test.')), 'warning');
-			return;
-		}
+		var hasDraft = this.hasUnsavedConfig(opts);
 		ui.showModal(_('Running self-test...'), [
 			E('p', { 'class': 'spinning' }, _('Calling psportal-check to verify the DNS channel, server ports, shared services and WAN block...'))
 		]);
 		return fs.exec('/usr/bin/psportal-check', []).then(function(res) {
 			var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+			if (hasDraft) {
+				out += '\n\n[NOTE] ' + _('Unsaved changes are present in the form; this self-test reflects the currently applied router state.');
+			}
 			ui.hideModal();
 			this.showResultModal(_('Self-Test Results'), out, res && res.code !== 0);
 		}.bind(this)).catch(function(err) {
@@ -549,11 +546,109 @@ return view.extend({
 		return Promise.reject(new Error(message));
 	},
 
+	verifyAutoInstallSources: function(wantLauncher, wantConsole) {
+		var apps = [];
+		if (wantLauncher === '1') apps.push({ app: 'vulcan', label: _('Vulcan Launcher') });
+		if (wantConsole === '1') apps.push({ app: 'console', label: _('PS Portal Console') });
+		var chain = Promise.resolve();
+		apps.forEach(function(item) {
+			chain = chain.then(function() {
+				return fs.exec('/usr/bin/psportal-apk-update', ['--app', item.app, '--verify-source'])
+					.then(function(res) {
+						var data = {};
+						try { data = JSON.parse((res && res.stdout || '').trim() || '{}'); }
+						catch (e) {}
+						if ((res && res.code !== 0) || !data.ok) {
+							throw new Error(_('Auto-install of %s requires a valid upstream source (%s). Check failed: %s').format(
+								item.label, data.repo || '-', data.error || _('upstream source unavailable')));
+						}
+					});
+			});
+		});
+		return chain;
+	},
+
+	assetsManageHtml: function(assetStats, updateData) {
+		var self = this;
+		updateData = updateData || {};
+		/* Uniform control height keeps online/update, file picker and upload
+		 * buttons aligned along the same top and bottom edges in every row. */
+		var btnStyle = 'height:26px; box-sizing:border-box; line-height:24px; padding:0 9px; ' +
+			'font-size:12px; border-radius:4px; white-space:nowrap; margin:0; vertical-align:middle;';
+		var fileStyle = 'height:26px; box-sizing:border-box; line-height:24px; padding:1px 6px; ' +
+			'font-size:12px; border-radius:4px; max-width:170px; margin:0; vertical-align:middle;';
+		var labels = {
+			'adbkey': _('ADB private key (adbkey)'),
+			'adbkey.pub': _('ADB public key (adbkey.pub)'),
+			'leaf_key.pem': _('TLS leaf private key (leaf_key.pem)'),
+			'server.pem': _('TLS certificate chain (server.pem)'),
+			'vulcan-launcher.apk': _('Vulcan Launcher (vulcan-launcher)'),
+			'psportal-console.apk': _('Portal Console (psportal-console)')
+		};
+		var rowsHtml = function(group) {
+			var out = '';
+			for (var i = 0; i < ASSET_FILES.length; i++) {
+				var entry = ASSET_FILES[i];
+				if (entry.group !== group) continue;
+				var st = assetStats[i];
+				var online = '';
+				if (entry.app) {
+					var info = self.apkUpdateInfoHtml(entry.app, updateData[entry.app], !!(st && st.size != null));
+					online = '<span data-asset-upstream="' + entry.app + '" style="flex:1 1 160px; font-size:12px;">' + info.badge + '</span>' +
+						'<button type="button" class="btn cbi-button-action" data-asset-online="' + entry.app + '"' +
+						(info.disabled ? ' disabled="disabled"' : '') +
+						' style="' + btnStyle + '">' + info.label + '</button>';
+				}
+				out += '<div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:6px 0; border-bottom:1px solid #eef2f7;">' +
+					'<span style="flex:0 0 205px; font-weight:500;">' + self.escHtml(labels[entry.name]) + '</span>' +
+					'<span data-asset-status="' + entry.name + '" style="flex:0 0 145px; font-size:12px;">' +
+					self.assetRowStatusHtml(entry, st) + '</span>' +
+					(online || '<span style="flex:1 1 auto;"></span>') +
+					'<input type="file" data-asset="' + entry.name + '"' +
+					(entry.app ? ' accept=".apk,application/vnd.android.package-archive"' : '') +
+					' style="' + fileStyle + '" />' +
+					'<button type="button" class="btn cbi-button-neutral" data-asset-upload="' + entry.name +
+					'" style="' + btnStyle + '">' + _('Upload') + '</button>' +
+					'</div>';
+			}
+			return out;
+		};
+		return '<div id="psportal-assets-manage" style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
+			'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">' +
+			'<span id="psportal-assets-summary">' + self.assetSummaryHtml(assetStats.map(function(r, i) {
+				return { entry: ASSET_FILES[i], st: assetStats[i] };
+			})) + '</span>' +
+			'<button type="button" class="btn cbi-button-neutral" id="psportal-assets-refresh-btn" style="' + btnStyle + '">' +
+			_('Refresh Assets & Upstream') + '</button>' +
+			'</div>' +
+			'<div style="font-weight:bold; color:#2b6cb0; margin:8px 0 2px;">' + _('Key Assets') + '</div>' +
+			rowsHtml('keys') +
+			'<div style="font-weight:bold; color:#2b6cb0; margin:12px 0 2px;">' + _('APK Assets') + '</div>' +
+			rowsHtml('apks') +
+			'<p style="margin:10px 0 0; font-size:12px; color:#555;">' +
+				_('Keys are validated as pairs (adbkey + adbkey.pub, server.pem + leaf_key.pem); upload the counterpart first or together.') + '<br/>' +
+				_('APK online install/update verifies the GitHub release SHA-256 digest and APK identifiers, backs up the old copy and replaces the router APK. If no APK is uploaded yet, it can be installed online directly. Portal must be jailbroken and ready for device installation; never automatic.') +
+			'</p>' +
+			'</div>';
+	},
+
+	keySummaryHtml: function(assetStats) {
+		var results = [];
+		for (var i = 0; i < ASSET_FILES.length; i++) {
+			if (ASSET_FILES[i].group === 'keys') {
+				results.push({ entry: ASSET_FILES[i], st: assetStats[i] });
+			}
+		}
+		return this.assetSummaryHtml(results);
+	},
+
 	assetSummaryHtml: function(results) {
+		/* APK packages are optional post-jailbreak installs, not required
+		 * jailbreak assets; only the 4 key assets count toward readiness. */
 		var required = 0, installed = 0, missing = [];
 		for (var i = 0; i < results.length; i++) {
 			var r = results[i];
-			if (r.entry.optional) continue;
+			if (!r.entry || r.entry.group !== 'keys' || r.entry.optional) continue;
 			required++;
 			if (r.st && r.st.size != null) {
 				installed++;
@@ -561,7 +656,7 @@ return view.extend({
 				missing.push(r.entry.name);
 			}
 		}
-		var html = _('%d/%d installed').format(installed, required);
+		var html = _('Installed keys %d/%d').format(installed, required);
 		if (missing.length) {
 			return html + ' — <span style="color:#d9534f; font-weight:bold;">' +
 				_('missing: %s').format(missing.join(', ')) + '</span>';
@@ -569,35 +664,92 @@ return view.extend({
 		return '<span style="color:#2e7d32; font-weight:bold;">' + html + '</span>';
 	},
 
-	refreshAssetStatus: function(box) {
+	escHtml: function(s) {
+		return String(s == null ? '' : s)
+			.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+	},
+
+	assetRowStatusHtml: function(entry, st) {
+		if (st && st.size != null) {
+			return '<span style="color:#2e7d32; font-weight:bold;">' +
+				_('Installed (%s bytes)').format(String(st.size)) + '</span>';
+		}
+		return entry.optional
+			? '<span style="color:#667085;">' + _('Not installed (optional)') + '</span>'
+			: '<span style="color:#d9534f; font-weight:bold;">' + _('Missing') + '</span>';
+	},
+
+	apkUpdateInfoHtml: function(app, st, localPresent) {
+		st = st || {};
+		var esc = this.escHtml;
+		var ver = st.remote_version ? esc(st.remote_version) : '-';
+		var link = (typeof st.release_url === 'string' && /^https:\/\/github\.com\//.test(st.release_url))
+			? ' <a href="' + esc(st.release_url) + '" target="_blank" rel="noopener noreferrer">' + _('Release notes') + '</a>'
+			: '';
+		var badge, label, disabled;
+		if (st.error) {
+			badge = '<span style="color:#c05621;">' + _('Check failed') + '</span>' + link;
+			label = _('Online Install / Update');
+			disabled = false;
+		} else if (st.update_available) {
+			badge = '<span style="color:#b7791f; font-weight:bold;">' +
+				(localPresent ? _('Upstream %s available').format(ver) : _('Upstream %s; install directly').format(ver)) +
+				'</span>' + link;
+			label = localPresent ? _('Online Update') : _('Online Install');
+			disabled = false;
+		} else if (st.device_pending) {
+			badge = '<span style="color:#b7791f; font-weight:bold;">' + _('Router updated; device install pending') + '</span>' + link;
+			label = _('Install on Portal');
+			disabled = false;
+		} else if (st.remote_version) {
+			badge = '<span style="color:#2e7d32;">' + _('Up to date (%s)').format(ver) + '</span>' + link;
+			label = _('Update');
+			disabled = true;
+		} else {
+			badge = '<span style="color:#667085;">' + _('Not checked yet') + '</span>';
+			label = _('Online Install / Update');
+			disabled = false;
+		}
+		return { badge: badge, label: label, disabled: disabled };
+	},
+
+	refreshAssetStatus: function(box, updates) {
 		if (!box) return Promise.resolve();
 		var self = this;
-		return Promise.all(ASSET_FILES.map(function(entry) {
+		var stats = Promise.all(ASSET_FILES.map(function(entry) {
 			return L.resolveDefault(fs.stat('/usr/share/psportal/' + entry.name), null).then(function(st) {
 				return { entry: entry, st: st };
 			});
-		})).then(function(results) {
+		}));
+		var upd = updates
+			? Promise.resolve(updates)
+			: fs.exec('/usr/bin/psportal-apk-update', ['--app', 'all', '--status']).then(function(res) {
+				try { return JSON.parse((res && res.stdout || '').trim() || '{}') || {}; }
+				catch (e) { return {}; }
+			}).catch(function() { return {}; });
+		return Promise.all([stats, upd]).then(function(all) {
+			var results = all[0], updateData = all[1] || {};
 			for (var i = 0; i < results.length; i++) {
 				var r = results[i];
 				var el = box.querySelector('[data-asset-status="' + r.entry.name + '"]');
-				if (!el) continue;
-				if (r.st && r.st.size != null) {
-					el.textContent = _('Installed (%s bytes)').format(String(r.st.size));
-					el.style.color = '#2e7d32';
-					el.style.fontWeight = 'bold';
-				} else if (r.entry.optional) {
-					el.textContent = _('Not installed (optional)');
-					el.style.color = '#667085';
-					el.style.fontWeight = 'normal';
-				} else {
-					el.textContent = _('Missing');
-					el.style.color = '#d9534f';
-					el.style.fontWeight = 'bold';
+				if (el) el.innerHTML = self.assetRowStatusHtml(r.entry, r.st);
+				if (r.entry.app) {
+					var info = self.apkUpdateInfoHtml(r.entry.app, updateData[r.entry.app], !!(r.st && r.st.size != null));
+					var badge = box.querySelector('[data-asset-upstream="' + r.entry.app + '"]');
+					if (badge) badge.innerHTML = info.badge;
+					var btn = box.querySelector('[data-asset-online="' + r.entry.app + '"]');
+					if (btn) {
+						btn.textContent = info.label;
+						btn.disabled = info.disabled;
+					}
 				}
 			}
 			var sum = box.querySelector('#psportal-assets-summary');
 			if (sum) sum.innerHTML = self.assetSummaryHtml(results);
-			return results;
+			var envSum = box.querySelector('#psportal-env-assets-summary');
+			if (envSum) envSum.innerHTML = self.keySummaryHtml(results.map(function(r) { return r.st; }));
+			return { results: results, updates: updateData };
 		});
 	},
 
@@ -618,11 +770,11 @@ return view.extend({
 				color = '#2e7d32';
 				html = '<b>' + _('Jailbroken (ready in current boot cycle)') + '</b> — ' + st.ip +
 					'<br/>' + _('ADB: %s | Launcher: %s | Console: %s | HOME: %s | Hotkey: %s').format(
-						st.adb_ready ? _('yes') : _('no'),
-						st.launcher ? _('yes') : _('no'),
-						st.console ? _('yes') : _('no'),
-						st.home_role ? _('yes') : _('no'),
-						st.accessibility ? _('yes') : _('no'));
+						st.adb_ready ? _('Ready') : _('Not ready'),
+						st.launcher ? _('Installed') : _('Not installed'),
+						st.console ? _('Installed') : _('Not installed'),
+						st.home_role ? _('Active') : _('Inactive'),
+						st.accessibility ? _('Active') : _('Inactive'));
 			} else if (st.root_ok) {
 				color = '#b45309';
 				html = '<b>' + _('Jailbreak expired after Portal reboot') + '</b> — ' + st.ip +
@@ -676,45 +828,106 @@ return view.extend({
 		return nextChunk();
 	},
 
-	handleAssetUpload: function(box) {
+	handleAssetRowUpload: function(node, name) {
 		var self = this;
-		if (!box) return;
-		var inputs = box.querySelectorAll('input[type="file"][data-asset]');
-		var selected = [];
-		for (var i = 0; i < inputs.length; i++) {
-			var f = inputs[i].files && inputs[i].files[0];
-			if (f) selected.push({ name: inputs[i].getAttribute('data-asset'), file: f });
-		}
-		if (!selected.length) {
-			ui.addNotification(null, E('p', _('Select at least one file to upload.')), 'warning');
+		if (!node) return;
+		var input = node.querySelector('input[type="file"][data-asset="' + name + '"]');
+		var file = input && input.files && input.files[0];
+		if (!file) {
+			ui.addNotification(null, E('p', _('Select a file for %s first.').format(name)), 'warning');
 			return;
 		}
-
 		var progressPre = E('pre', {
 			'style': 'background:#f5f5f5; padding:10px 12px; border:1px solid #e3e3e3; ' +
 				'border-radius:4px; font-family:monospace; font-size:12px; line-height:1.5; ' +
 				'max-height:220px; overflow-y:auto; white-space:pre-wrap; margin:0;'
-		}, _('Uploading %d selected file(s) to the router...').format(selected.length));
+		}, _('Uploading %s to the router...').format(name));
+		ui.showModal(_('Uploading asset...'), [progressPre]);
 
-		ui.showModal(_('Uploading assets...'), [progressPre]);
+		return fs.exec('/usr/bin/psportal-assets', ['--reset'])
+			.then(function() { return self.uploadOneFile({ name: name, file: file }, progressPre); })
+			.then(function() { return fs.exec('/usr/bin/psportal-assets', ['--dir', '/tmp/psportal-assets-upload']); })
+			.then(function(res) {
+				ui.hideModal();
+				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+				self.showResultModal(_('Runtime Assets'), out, res && res.code !== 0);
+				input.value = '';
+				return self.refreshAssetStatus(node);
+			}).catch(function(err) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', _('Asset upload failed: ') + (err.message || err)), 'error');
+			});
+	},
 
-		var chain = fs.exec('/usr/bin/psportal-assets', ['--reset']);
-		selected.forEach(function(entry) {
-			chain = chain.then(function() { return self.uploadOneFile(entry, progressPre); });
-		});
+	loadApkStatus: function() {
+		return fs.exec('/usr/bin/psportal-apk-update', ['--app', 'all', '--status']).then(function(res) {
+			try { return JSON.parse((res && res.stdout || '').trim() || '{}') || {}; }
+			catch (e) { return {}; }
+		}).catch(function() { return {}; });
+	},
 
-		return chain.then(function() {
-			return fs.exec('/usr/bin/psportal-assets', ['--dir', '/tmp/psportal-assets-upload']);
-		}).then(function(res) {
-			ui.hideModal();
-			var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
-			self.showResultModal(_('Runtime Assets'), out, res && res.code !== 0);
-			for (var j = 0; j < inputs.length; j++) inputs[j].value = '';
-			return self.refreshAssetStatus(box);
-		}).catch(function(err) {
-			ui.hideModal();
-			ui.addNotification(null, E('p', _('Asset upload failed: ') + (err.message || err)), 'error');
-		});
+	handleApkOnlineUpdate: function(node, app) {
+		var self = this;
+		if (!node) return;
+		var btn = node.querySelector('[data-asset-online="' + app + '"]');
+		var busy = _('Checking upstream and installing...');
+		if (btn) { btn.disabled = true; btn.textContent = busy; }
+
+		return fs.exec('/usr/bin/psportal-apk-update', ['--app', app, '--check'])
+			.then(function(res) {
+				var st = {};
+				try { st = JSON.parse((res && res.stdout || '').trim() || '{}'); } catch (e) {}
+				if (st.error) throw new Error(st.error);
+				if (!st.update_available && !st.device_pending) {
+					ui.addNotification(null, E('p', _('Already up to date with upstream (%s).').format(st.remote_version || '?')), 'info');
+					return self.refreshAssetStatus(node);
+				}
+				if (btn) btn.textContent = _('Downloading and installing update...');
+				return fs.exec('/usr/bin/psportal-apk-update', ['--app', app, '--apply']).then(function(ares) {
+					var data = {};
+					try { data = JSON.parse((ares && ares.stdout || '').trim() || '{}'); } catch (e) {}
+					if (ares && ares.code !== 0 || data.ok === false) {
+						throw new Error(data.error || (ares && ares.stderr) || _('Update command failed'));
+					}
+					var msg;
+					if (data.changed) {
+						msg = _('APK updated to %s. %s').format(data.version || '?', data.warning || data.device_install || '');
+					} else if (data.device_install && data.device_install.indexOf('installed on') === 0) {
+						msg = _('APK installed on Portal (%s).').format(data.device_install);
+					} else {
+						msg = _('Already up to date with upstream (%s).').format(data.version || '?');
+					}
+					ui.addNotification(null, E('p', msg), 'info');
+					return self.loadApkStatus().then(function(updates) {
+						return self.refreshAssetStatus(node, updates);
+					});
+				});
+			}).catch(function(err) {
+				ui.addNotification(null, E('p', _('Online update failed: ') + (err.message || err)), 'error');
+				return self.loadApkStatus().then(function(updates) {
+					return self.refreshAssetStatus(node, updates);
+				});
+			});
+	},
+
+	refreshAssetsAndUpdates: function(node) {
+		var self = this;
+		if (!node) return;
+		var btn = node.querySelector('#psportal-assets-refresh-btn');
+		if (btn) { btn.disabled = true; btn.textContent = _('Refreshing...'); }
+		return fs.exec('/usr/bin/psportal-apk-update', ['--app', 'all', '--check'])
+			.catch(function() { return null; })
+			.then(function() { return self.loadApkStatus(); })
+			.then(function(updates) { return self.refreshAssetStatus(node, updates); })
+			.then(function(res) {
+				var b = node.querySelector('#psportal-assets-refresh-btn');
+				if (b) { b.disabled = false; b.textContent = _('Refresh Assets & Upstream'); }
+				return res;
+			}, function(err) {
+				var b = node.querySelector('#psportal-assets-refresh-btn');
+				if (b) { b.disabled = false; b.textContent = _('Refresh Assets & Upstream'); }
+				throw err;
+			});
 	},
 
 	handleApkDeliver: function(node) {
@@ -805,14 +1018,11 @@ return view.extend({
 			var sw2Html = sw2Enabled === '1'
 				? '<span style="color:#5cb85c; font-weight:bold;">' + _('enabled') + '</span> (spoof_ip=' + (sw2Ip || '-') + ')'
 				: '<span style="color:#888888;">' + _('disabled') + '</span>';
-			var assetResults = ASSET_FILES.map(function(entry, i) {
-				return { entry: entry, st: assetStats[i] };
-			});
 			return '<div style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
 				_('Firewall:') + ' ' + fwHtml + '<br/>' +
 				_('Switch 2 Blocker coexistence:') + ' ' + sw2Html + '<br/>' +
 				_('PS Portal status:') + ' <span id="psportal-jailbreak-status">' + _('Reading...') + '</span><br/>' +
-				_('Runtime assets:') + ' <span id="psportal-assets-summary">' + self.assetSummaryHtml(assetResults) + '</span>' +
+				_('Key runtime assets:') + ' <span id="psportal-env-assets-summary">' + self.keySummaryHtml(assetStats) + '</span>' +
 				'</div>';
 		};
 
@@ -991,31 +1201,32 @@ return view.extend({
 		var blockIpOpt = o;
 
 		o = s.taboption('general', form.Flag, 'auto_install_launcher', _('Auto-install Vulcan Launcher'),
-			_('Install Vulcan Launcher (dev.vulcanlauncher) over ADB and set it as the HOME launcher after temporary root. On FW 6.x/7.x the exploit chain itself also installs Vulcan; this switch controls the router-side ADB install and HOME role.'));
-		o.default = '1';
+			_('Off by default. When enabled, verifies that the configured Vulcan Launcher upstream release is still valid, then installs it over ADB and sets the HOME launcher after temporary root (fetching the verified upstream APK first if none is uploaded). Both APKs can be installed at any time after jailbreaking from the Runtime Assets tab.'));
+		o.default = '0';
 		o.rmempty = false;
 		/* Existing router configs upgraded from older packages lack these
-		 * keys; treat an unset value as the default '1' (enabled). */
+		 * keys; treat an unset value as the default '0' (disabled). */
 		o.cfgvalue = function(section_id) {
 			var v = uci.get('psportal', section_id, 'auto_install_launcher');
-			return (v === null || v === undefined || v === '') ? '1' : v;
+			return (v === null || v === undefined || v === '') ? '0' : v;
 		};
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoLauncherOpt = o;
 
 		o = s.taboption('general', form.Flag, 'auto_install_console', _('Auto-install PS Portal Console'),
-			_('Install PS Portal Console (cn.axi.psportal) and initialize permissions and the volume+/- hotkey after temporary root. Requires psportal-console.apk on the router; already installed apps are not re-initialized.'));
-		o.default = '1';
+			_('Off by default. When enabled, verifies that the configured PS Portal Console upstream release is still valid, then installs it and initializes permissions and the volume+/- hotkey after temporary root (fetching the verified upstream APK first if none is uploaded). Both APKs can be installed at any time after jailbreaking from the Runtime Assets tab.'));
+		o.default = '0';
 		o.rmempty = false;
 		o.cfgvalue = function(section_id) {
 			var v = uci.get('psportal', section_id, 'auto_install_console');
-			return (v === null || v === undefined || v === '') ? '1' : v;
+			return (v === null || v === undefined || v === '') ? '0' : v;
 		};
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var autoConsoleOpt = o;
 
 		o = s.taboption('general', form.ListValue, 'wake_app', _('App to open after wake-up'),
-			_('On Portal wake-up or when the blue circular Sony home screen takes over, open the selected installed app by name. No system APK or component state is modified.'));
+			_('On Portal wake-up or when the blue circular Sony home screen takes over, open the selected installed app by name. No system APK or component state is modified.') + ' ' +
+			_('The refresh button to the right of this dropdown is only available when the Portal host is jailbroken and connected to the router network.'));
 		o.value('off', _('Disabled (keep stock screen)'));
 		o.value('auto', _('Auto (detect installed app)'));
 		var initialWakeApp = self.wakeAppCurrentValue('global');
@@ -1045,20 +1256,6 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var wakeAppOpt = o;
 
-		o = s.taboption('general', form.DummyValue, '_wake_app_picker', _('Installed APKs'),
-			_('Reads display names of all APKs installed on the Portal after jailbreaking.'));
-		o.rawhtml = true;
-		o.cfgvalue = function() {
-			return '<div id="psportal-wake-app-picker">' +
-				'<button type="button" class="btn" id="psportal-wake-app-refresh" title="' +
-				_('Only available when the Portal host is jailbroken and connected to the router network.') + '">' +
-				_('Refresh installed APKs') + '</button>' +
-				'<div id="psportal-wake-app-note" style="margin-top:4px; font-size:12px; color:#666;">' +
-				_('Only available when the Portal host is jailbroken and connected to the router network.') + '</div>' +
-				'<div id="psportal-wake-app-hint" style="margin-top:4px; font-size:12px; color:#666;">' +
-				_('Click the refresh button to load the app list.') + '</div></div>';
-		};
-
 		o = s.taboption('general', form.Flag, 'gate_on_ready', _('Skip exploit page when already jailbroken'),
 			_('When the Portal is already jailbroken in the current boot cycle (ADB 5555 authorised with Vulcan/Console and HOME role ready), serve a local ready page instead of the exploit page and skip post-root setup. After a Portal reboot ADB resets, so the exploit page returns automatically for re-jailbreaking.'));
 		o.default = '1';
@@ -1070,14 +1267,6 @@ return view.extend({
 		o.onchange = function() { setTimeout(refreshState, 0); };
 		var gateOnReadyOpt = o;
 
-		o = s.taboption('general', form.DummyValue, '_autoinstall_warning', _('Auto-install Policy'));
-		o.rawhtml = true;
-		o.cfgvalue = function() {
-			return '<div id="psportal-autoinstall-warning" style="display:none; padding:8px 12px; background:#fff5f5; border-left:4px solid #d9534f; border-radius:4px; color:#a94442; font-weight:bold; line-height:1.6;">' +
-				_('At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation.') +
-				'</div>';
-		};
-
 		o = s.taboption('general', form.DummyValue, '_usage_note', _('How to Trigger'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
@@ -1088,62 +1277,11 @@ return view.extend({
 		};
 
 		var assetStats = data[5] || [];
-		var assetLabels = {
-			'adbkey': _('ADB private key (adbkey)'),
-			'adbkey.pub': _('ADB public key (adbkey.pub)'),
-			'vulcan-launcher.apk': _('Launcher APK (vulcan-launcher.apk)'),
-			'psportal-console.apk': _('Portal Console APK (optional, psportal-console.apk)'),
-			'leaf_key.pem': _('TLS leaf private key (leaf_key.pem)'),
-			'server.pem': _('TLS certificate chain (server.pem)')
-		};
-
-		o = s.taboption('assets', form.DummyValue, '_assets_status', _('Runtime Asset Status'));
+		o = s.taboption('assets', form.DummyValue, '_assets_manage', _('Runtime Assets'),
+			_('Manage key and APK assets per row: view status, upload files and install or update APKs online. Nothing is installed automatically.'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
-			var rows = '';
-			for (var i = 0; i < ASSET_FILES.length; i++) {
-				var entry = ASSET_FILES[i];
-				var st = assetStats[i];
-				var status = (st && st.size != null)
-					? '<span style="color:#2e7d32; font-weight:bold;">' + _('Installed (%s bytes)').format(String(st.size)) + '</span>'
-					: entry.optional
-						? '<span style="color:#667085;">' + _('Not installed (optional)') + '</span>'
-						: '<span style="color:#d9534f; font-weight:bold;">' + _('Missing') + '</span>';
-				rows += '<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid #eef2f7;">' +
-					'<span>' + assetLabels[entry.name] + '</span>' +
-					'<span data-asset-status="' + entry.name + '">' + status + '</span></div>';
-			}
-			return '<div id="psportal-assets-box" style="padding:8px 12px; background:#f8fafc; border-left:4px solid #2b6cb0; border-radius:4px; line-height:1.6;">' +
-				rows +
-				'<div style="text-align:right; margin-top:6px;">' +
-				'<button type="button" class="btn cbi-button-neutral" id="psportal-assets-refresh-btn" style="padding:2px 8px; font-size:12px;">' +
-				_('Refresh') + '</button>' +
-				'</div>' +
-				'</div>';
-		};
-
-		o = s.taboption('assets', form.DummyValue, '_assets_upload', _('Upload Runtime Assets'),
-			_('Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically.'));
-		o.rawhtml = true;
-		o.cfgvalue = function() {
-			var rows = '';
-			for (var i = 0; i < ASSET_FILES.length; i++) {
-				var entry = ASSET_FILES[i];
-				rows += '<div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px solid #eef2f7;">' +
-					'<label for="psportal-file-' + entry.name + '" style="font-weight:500;">' + assetLabels[entry.name] + '</label>' +
-					'<input type="file" id="psportal-file-' + entry.name + '" data-asset="' + entry.name + '" style="max-width:260px;" />' +
-					'</div>';
-			}
-			return '<div style="padding:8px 12px; background:#fcfdff; border:1px solid #e2e8f0; border-radius:4px; line-height:1.6;">' +
-				rows +
-				'<p style="margin:10px 0 6px; font-size:12px; color:#555;">' +
-					_('ADB key pair: upload adbkey together with adbkey.pub so the payload trusts this key.') + '<br/>' +
-					_('TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem.') + '<br/>' +
-					_('Portal Console (optional): if psportal-console.apk is uploaded, it is installed and initialized automatically after root (volume+ and volume- opens the console).') +
-				'</p>' +
-				'<button type="button" class="btn cbi-button-action" id="psportal-assets-upload-btn" style="margin-top:4px;">' +
-					_('Upload Selected Files') + '</button>' +
-			'</div>';
+			return self.assetsManageHtml(assetStats, data[7] || {});
 		};
 
 		o = s.taboption('general', form.DummyValue, '_apk_deliver', _('Deliver APK to Portal'),
@@ -1165,7 +1303,7 @@ return view.extend({
 		};
 
 		o = s.taboption('general', form.Button, '_check_btn', _('Service Self-Test'),
-			_('Available only after the plugin is enabled and all changes have been applied.'));
+			_('Runs psportal-check to inspect the currently applied router state at any time; unsaved form drafts do not block it.'));
 		o.inputtitle = _('Run Self-Test');
 		o.inputstyle = 'action';
 		o.onclick = L.bind(function() {
@@ -1270,9 +1408,6 @@ return view.extend({
 			var curAutoConsole = autoConsoleOpt.formvalue('global');
 			var curWakeApp = String(wakeAppOpt.formvalue('global') || 'auto');
 
-			if (curAutoLauncher === '0' && curAutoConsole === '0') {
-				return self.showErrorModal(_('At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation.'));
-			}
 			if (curWakeApp !== 'off' && curWakeApp !== 'auto') {
 				if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.$]+$/.test(curWakeApp)) {
 					return self.showErrorModal(_('Invalid wake target. Choose an installed APK or Auto mode.'));
@@ -1293,61 +1428,87 @@ return view.extend({
 			}
 
 			var cmd = curEnabled === '1' ? '/usr/bin/psportal-setup' : '/usr/bin/psportal-teardown';
-			return self.handleSave(ev).then(function() {
-				return callUciCommit('psportal');
-			}).then(function(rc) {
-				if (rc !== 0 && rc !== undefined) {
-					throw new Error(_('Configuration command failed') + ': uci.commit=' + rc);
-				}
-				ui.showModal(_('Applying settings...'), [
-					E('p', { 'class': 'spinning' }, _('Calling %s to apply network, DHCP and firewall settings...').format(cmd))
+			var applyConfig = function() {
+				return self.handleSave(ev).then(function() {
+					return callUciCommit('psportal');
+				}).then(function(rc) {
+					if (rc !== 0 && rc !== undefined) {
+						throw new Error(_('Configuration command failed') + ': uci.commit=' + rc);
+					}
+					ui.showModal(_('Applying settings...'), [
+						E('p', { 'class': 'spinning' }, _('Calling %s to apply network, DHCP and firewall settings...').format(cmd))
+					]);
+					return fs.exec(cmd, []);
+				}).then(function(res) {
+					var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
+					ui.hideModal();
+					if (res && res.code !== 0) {
+						ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
+					} else {
+						return uci.load('psportal', true).then(function() {
+							/* We bypass ui.changes.apply(), so refresh the global
+							 * "Unsaved Changes" indicator from the same ubus
+							 * session explicitly. */
+							return uci.changes();
+						}).then(function(changes) {
+							if (ui.changes && typeof ui.changes.renderChangeIndicator === 'function') {
+								ui.changes.renderChangeIndicator(changes || {});
+							}
+							document.dispatchEvent(new CustomEvent('uci-applied'));
+							refreshState();
+							ui.addNotification(null, E('p', _('Settings applied successfully.')), 'info');
+						});
+					}
+				}).catch(function(err) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', _('Configuration command failed: ') + (err.message || err)), 'error');
+				});
+			};
+
+			if (curAutoLauncher === '1' || curAutoConsole === '1') {
+				ui.showModal(_('Verifying upstream sources...'), [
+					E('p', { 'class': 'spinning' }, _('Checking that the selected auto-install APK upstream releases are still valid...'))
 				]);
-				return fs.exec(cmd, []);
-			}).then(function(res) {
-				var out = ((res && res.stdout || '') + (res && res.stderr || '')).trim();
-				ui.hideModal();
-				if (res && res.code !== 0) {
-					ui.addNotification(null, E('p', _('Configuration command failed: %s').format(out)), 'error');
-				} else {
-					return uci.load('psportal', true).then(function() {
-						/* We bypass ui.changes.apply(), so refresh the global
-						 * "Unsaved Changes" indicator from the same ubus
-						 * session explicitly. */
-						return uci.changes();
-					}).then(function(changes) {
-						if (ui.changes && typeof ui.changes.renderChangeIndicator === 'function') {
-							ui.changes.renderChangeIndicator(changes || {});
-						}
-						document.dispatchEvent(new CustomEvent('uci-applied'));
-						refreshState();
-						ui.addNotification(null, E('p', _('Settings applied successfully.')), 'info');
-					});
-				}
-			}).catch(function(err) {
-				ui.hideModal();
-				ui.addNotification(null, E('p', _('Configuration command failed: ') + (err.message || err)), 'error');
-			});
+				return self.verifyAutoInstallSources(curAutoLauncher, curAutoConsole).then(function() {
+					ui.hideModal();
+				}, function(err) {
+					ui.hideModal();
+					return self.showErrorModal(err.message || String(err));
+				}).then(applyConfig);
+			}
+			return applyConfig();
 		};
 
 		return m.render().then(function(node) {
 			renderedNode = node;
 			refreshState();
+			/* Populate the wake-target dropdown on page load so its options
+			 * always match the installed APKs and the saved value stays in sync. */
+			self.refreshWakeApps(node, refreshState, optRefs);
 			self.refreshPortalStatus(node);
 			node.addEventListener('change', function() {
 				setTimeout(refreshState, 0);
 			});
-			var assetsRefreshBtn = node.querySelector('#psportal-assets-refresh-btn');
-			if (assetsRefreshBtn) {
-				assetsRefreshBtn.addEventListener('click', function(ev) {
-					ev.preventDefault();
-					return self.refreshAssetStatus(node);
-				});
-			}
-			var uploadBtn = node.querySelector('#psportal-assets-upload-btn');
-			if (uploadBtn) {
-				uploadBtn.addEventListener('click', function(ev) {
-					ev.preventDefault();
-					return self.handleAssetUpload(node);
+			/* Delegated on the stable container: row statuses are updated in place. */
+			var assetsBox = node.querySelector('#psportal-assets-manage');
+			if (assetsBox) {
+				assetsBox.addEventListener('click', function(ev) {
+					var t = ev.target;
+					if (!t || !t.getAttribute) return;
+					if (t.id === 'psportal-assets-refresh-btn') {
+						ev.preventDefault();
+						return self.refreshAssetsAndUpdates(node);
+					}
+					var up = t.getAttribute('data-asset-upload');
+					if (up) {
+						ev.preventDefault();
+						return self.handleAssetRowUpload(node, up);
+					}
+					var online = t.getAttribute('data-asset-online');
+					if (online && !t.disabled) {
+						ev.preventDefault();
+						return self.handleApkOnlineUpdate(node, online);
+					}
 				});
 			}
 			var deliverBtn = node.querySelector('#psportal-apk-deliver-btn');
@@ -1381,13 +1542,28 @@ return view.extend({
 					self.wakeAppUserChanged = true;
 					setTimeout(refreshState, 0);
 				});
-			}
-			var wakeAppRefresh = node.querySelector('#psportal-wake-app-refresh');
-			if (wakeAppRefresh) {
-				wakeAppRefresh.addEventListener('click', function(ev) {
-					ev.preventDefault();
-					return self.refreshWakeApps(node, refreshState, optRefs);
-				});
+				var field = wakeAppSelect.parentElement;
+				if (field) {
+					var inline = E('div', { 'style': 'display:flex; align-items:center; flex-wrap:wrap; gap:8px;' });
+					field.insertBefore(inline, wakeAppSelect);
+					inline.appendChild(wakeAppSelect);
+					var wakeAppRefresh = E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button-neutral',
+						'id': 'psportal-wake-app-refresh',
+						'title': _('The refresh button to the right of this dropdown is only available when the Portal host is jailbroken and connected to the router network.'),
+						'style': 'padding:2px 8px; font-size:12px; white-space:nowrap;'
+					}, _('Refresh installed APKs'));
+					inline.appendChild(wakeAppRefresh);
+					field.appendChild(E('div', {
+						'id': 'psportal-wake-app-hint',
+						'style': 'margin-top:4px; font-size:12px; color:#666;'
+					}, _('Click the refresh button to load the app list.')));
+					wakeAppRefresh.addEventListener('click', function(ev) {
+						ev.preventDefault();
+						return self.refreshWakeApps(node, refreshState, optRefs);
+					});
+				}
 			}
 			return node;
 		});

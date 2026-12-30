@@ -195,13 +195,12 @@ else
 fi
 
 echo ""
-echo "=== POST-ROOT AUTO-INSTALL ==="
+echo "=== POST-ROOT AUTO-INSTALL (OPTIONAL) ==="
 auto_launcher=$(uci -q get "${CONF}.global.auto_install_launcher" 2>/dev/null || :)
-[ -n "$auto_launcher" ] || auto_launcher="1"
+[ -n "$auto_launcher" ] || auto_launcher="0"
 auto_console=$(uci -q get "${CONF}.global.auto_install_console" 2>/dev/null || :)
-[ -n "$auto_console" ] || auto_console="1"
-check "at least one auto-install option enabled" \
-	"[ '$auto_launcher' != '0' ] || [ '$auto_console' != '0' ]"
+[ -n "$auto_console" ] || auto_console="0"
+echo "[INFO] auto_install_launcher=$auto_launcher auto_install_console=$auto_console (both optional; can install anytime after jailbreak)"
 check "adb client available" "command -v adb >/dev/null 2>&1"
 check "bundled adbkey pair present" \
 	"[ -f /usr/share/psportal/adbkey ] && [ -f /usr/share/psportal/adbkey.pub ]"
@@ -209,22 +208,23 @@ check "5.1.0 chain payload adbPubKey matches adbkey.pub" \
 	'grep -Fq "$(cat /usr/share/psportal/adbkey.pub)" /usr/share/psportal/www/root_adb_payload.js'
 check "6.0.0/7.3.0 (fw73) chain payload adbPubKey matches adbkey.pub" \
 	'grep -Fq "$(cat /usr/share/psportal/adbkey.pub)" /usr/share/psportal/www-fw73/root_adb_payload.js'
-if [ "$auto_launcher" != "0" ]; then
-	check "Vulcan Launcher APK present" "[ -s /usr/share/psportal/vulcan-launcher.apk ]"
-fi
-if [ "$auto_console" != "0" ]; then
-	if [ -s /usr/share/psportal/psportal-console.apk ]; then
-		echo "[ OK ] PS Portal Console APK present"
+if [ "$auto_launcher" = "1" ]; then
+	if grep -q '"source_valid": true' /tmp/psportal/vulcan-update.json 2>/dev/null; then
+		echo "[ OK ] Vulcan Launcher upstream source valid"
 		PASS=$((PASS + 1))
-		check "Share-key -> Vulcan listener script present" \
-			"[ -s /usr/share/psportal/portal-sharekey.sh ]"
-		check "Share-key guardian watcher running" \
-			"ps -w 2>/dev/null | grep -q '[p]sportal-sharekey-guard'"
 	else
-		echo "[INFO] PS Portal Console APK not uploaded (optional; auto-install will skip it)"
+		echo "[WARN] Vulcan Launcher upstream source not verified; auto-install will be skipped"
 	fi
 fi
-if [ "$auto_launcher" != "0" ] || [ "$auto_console" != "0" ]; then
+if [ "$auto_console" = "1" ]; then
+	if grep -q '"source_valid": true' /tmp/psportal/console-update.json 2>/dev/null; then
+		echo "[ OK ] PS Portal Console upstream source valid"
+		PASS=$((PASS + 1))
+	else
+		echo "[WARN] PS Portal Console upstream source not verified; auto-install will be skipped"
+	fi
+fi
+if [ "$auto_launcher" = "1" ] || [ "$auto_console" = "1" ]; then
 	check "post-root watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-postroot'"
 fi
 
@@ -252,6 +252,10 @@ if [ "$wake_enable" != "0" ]; then
 		'[ -s /usr/share/psportal/portal-wake-target.sh ] && [ -f /usr/share/psportal/portal-wake-targets.sh ]'
 	check "Installed-APK enumeration helper present" \
 		'[ -x /usr/bin/psportal-wake-apps ]'
+	check "Share-key -> Vulcan listener script present" \
+		"[ -s /usr/share/psportal/portal-sharekey.sh ]"
+	check "Share-key guardian watcher running" \
+		"ps -w 2>/dev/null | grep -q '[p]sportal-sharekey-guard'"
 	if [ -s /tmp/psportal/wake-targets.conf ]; then
 		echo "[INFO] active wake candidates (priority order):"
 		sed 's/^/       /' /tmp/psportal/wake-targets.conf
@@ -306,6 +310,39 @@ else
 	echo "[INFO] psportal-cert helper not installed"
 fi
 [ -f "$chain_path" ] && echo "[INFO] local signing chain cached: $chain_path" || echo "[INFO] local signing chain not cached (run psportal-cert --install-chain once)"
+
+echo ""
+echo "=== APK UPDATES (NOTIFY ONLY) ==="
+check "APK update helper installed" "[ -x /usr/bin/psportal-apk-update ]"
+console_update_check=$(uci -q get "${CONF}.global.console_update_check" 2>/dev/null || :)
+[ -n "$console_update_check" ] || console_update_check="1"
+vulcan_update_check=$(uci -q get "${CONF}.global.vulcan_update_check" 2>/dev/null || :)
+[ -n "$vulcan_update_check" ] || vulcan_update_check="1"
+echo "[INFO] console_update_check=$console_update_check vulcan_update_check=$vulcan_update_check (installation is explicit)"
+if [ "$console_update_check" = "1" ] || [ "$vulcan_update_check" = "1" ]; then
+	check "APK update watcher running" "ps -w 2>/dev/null | grep -q '[p]sportal-apk-update --app all --watch'"
+fi
+for app in console vulcan; do
+	if [ -r "/tmp/psportal/${app}-update.json" ]; then
+		python3 - "/tmp/psportal/${app}-update.json" "$app" <<'PY' 2>/dev/null || :
+import json, sys
+try:
+	d = json.load(open(sys.argv[1], encoding='utf-8'))
+except Exception:
+	sys.exit(0)
+app = sys.argv[2]
+if d.get('error'):
+	print('[WARN] %s update check failed: %s' % (app, d['error']))
+elif d.get('update_available'):
+	print('[WARN] %s upstream update available: %s -> %s (LuCI: Update Now)' % (
+		app, d.get('last_applied_version') or 'unknown', d.get('remote_version')))
+elif d.get('device_pending'):
+	print('[WARN] %s router APK updated; device install pending once Portal is ready' % app)
+else:
+	print('[INFO] %s APK is up to date with upstream (%s)' % (app, d.get('remote_version') or 'unknown'))
+PY
+	fi
+done
 
 echo ""
 echo "RESULT: PASS=$PASS FAIL=$FAIL"

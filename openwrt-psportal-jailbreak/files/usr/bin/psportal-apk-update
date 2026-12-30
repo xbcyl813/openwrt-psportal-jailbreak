@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""Track upstream APK releases (PS Portal Console / Vulcan Launcher) and install on demand.
+
+Default policy is notify-only: --check (also run periodically by --watch) queries
+GitHub releases/latest and writes small per-app status files in /tmp/psportal for
+LuCI, without downloading or changing anything. --apply is an explicit user
+action: it downloads the release APK into /tmp/psportal (tmpfs), verifies
+GitHub's asset digest plus APK integrity and the expected package/activity
+identifiers, backs up the previous APK in /etc/psportal/<app>-backup, replaces
+the router-side APK, and -- when the Portal is jailbroken and ready -- installs
+it on the device with `adb install -r`.
+
+Usage:
+  psportal-apk-update --app console|vulcan|all --check
+  psportal-apk-update --app console|vulcan|all --status
+  psportal-apk-update --app console|vulcan|all --verify-source
+  psportal-apk-update --app console|vulcan|all --apply
+  psportal-apk-update --app all --watch
+
+Uses only the Python standard library.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+STATE_DIR = "/tmp/psportal"
+PORTAL_STATE = os.path.join(STATE_DIR, "portal_state.json")
+GATE_MAX_AGE = 30
+MAX_APK_SIZE = 32 * 1024 * 1024
+TIMEOUT = 25
+UA = "openwrt-psportal-jailbreak-apk-update"
+ADB_ENV = dict(os.environ,
+               HOME=os.path.join(STATE_DIR, "adbhome"),
+               ADB_VENDOR_KEYS="/usr/share/psportal")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+APPS = {
+    "console": {
+        "label": "PS Portal Console",
+        "default_repo": "Axixi2233/psportal-console",
+        "uci_apk": "console_apk",
+        "default_apk": "/usr/share/psportal/psportal-console.apk",
+        "uci_repo": "console_update_repo",
+        "uci_check": "console_update_check",
+        "status_file": os.path.join(STATE_DIR, "console-update.json"),
+        "persist_file": "/etc/psportal/console-update.json",
+        "backup_dir": "/etc/psportal/console-backup",
+        "asset_re": re.compile(r"^psportal-console-([0-9][^/]*)\.apk$"),
+        "version_from": "asset",
+        "pkg": "cn.axi.psportal",
+        "activity": b"PortalLauncherActivity",
+    },
+    "vulcan": {
+        "label": "Vulcan Launcher",
+        "default_repo": "krishnanunnir/vulcan-launcher",
+        "uci_apk": "apk",
+        "default_apk": "/usr/share/psportal/vulcan-launcher.apk",
+        "uci_repo": "vulcan_update_repo",
+        "uci_check": "vulcan_update_check",
+        "status_file": os.path.join(STATE_DIR, "vulcan-update.json"),
+        "persist_file": "/etc/psportal/vulcan-update.json",
+        "backup_dir": "/etc/psportal/vulcan-backup",
+        "asset_re": re.compile(r"^vulcan-launcher\.apk$"),
+        "version_from": "tag",
+        "pkg": "dev.vulcanlauncher",
+        "activity": b"MainActivity",
+    },
+}
+
+
+def uci_get(key: str, default: str) -> str:
+    try:
+        r = subprocess.run(["uci", "-q", "get", key], capture_output=True,
+                           text=True, timeout=5)
+        val = r.stdout.strip()
+        return val or default
+    except (OSError, subprocess.SubprocessError):
+        return default
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_json(path: str, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, TypeError):
+        return default
+
+
+def write_json_atomic(path: str, obj: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, sort_keys=True, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def fetch_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UA,
+        "Accept": "application/vnd.github+json",
+    })
+    last_err = None
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                return json.loads(r.read(2 * 1024 * 1024).decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            last_err = e
+            time.sleep(1)
+    raise RuntimeError("upstream query failed: %s" % last_err)
+
+
+def parse_release(release: dict, cfg: dict) -> dict:
+    if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+        raise RuntimeError("no stable release found")
+    tag = str(release.get("tag_name") or "").strip()
+    if not tag:
+        raise RuntimeError("release missing tag_name")
+    chosen = None
+    version = ""
+    for asset in release.get("assets") or []:
+        if not isinstance(asset, dict) or asset.get("state") != "uploaded":
+            continue
+        m = cfg["asset_re"].match(str(asset.get("name") or ""))
+        if m:
+            chosen = asset
+            version = m.group(1) if cfg["version_from"] == "asset" and m.groups() else tag.lstrip("v")
+            break
+    if not chosen:
+        raise RuntimeError("release has no matching APK asset")
+    digest = str(chosen.get("digest") or "")
+    if not digest.startswith("sha256:"):
+        raise RuntimeError("release asset missing GitHub sha256 digest")
+    digest = digest.split(":", 1)[1].lower()
+    if not HEX64.match(digest):
+        raise RuntimeError("invalid release asset digest")
+    url = str(chosen.get("browser_download_url") or "")
+    if not url.startswith("https://"):
+        raise RuntimeError("invalid release asset URL")
+    return {
+        "version": version or tag,
+        "tag": tag,
+        "sha256": digest,
+        "url": url,
+        "size": chosen.get("size"),
+        "published_at": release.get("published_at"),
+        "release_url": release.get("html_url"),
+        "body": (release.get("body") or "")[:1200],
+    }
+
+
+def validate_apk(path: str, expected_sha: str, cfg: dict) -> None:
+    size = os.path.getsize(path)
+    if size < 1024 or size > MAX_APK_SIZE:
+        raise ValueError("APK size out of range")
+    if sha256_file(path) != expected_sha:
+        raise ValueError("APK SHA256 does not match GitHub release digest")
+    pkg = cfg["pkg"]
+    activity = cfg["activity"]
+    with zipfile.ZipFile(path) as zf:
+        if zf.testzip() is not None:
+            raise ValueError("APK archive failed CRC check")
+        names = zf.namelist()
+        if "AndroidManifest.xml" not in names or not any(
+                n.startswith("classes") and n.endswith(".dex") for n in names):
+            raise ValueError("APK missing AndroidManifest.xml or classes*.dex")
+        manifest = zf.read("AndroidManifest.xml")
+        for enc in ("utf-16le", "utf-8"):
+            if pkg.encode(enc) in manifest and activity in manifest:
+                break
+        else:
+            dex_blob = b"".join(zf.read(n) for n in names if n.endswith(".dex"))
+            if pkg.encode("utf-8") not in dex_blob or activity not in dex_blob:
+                raise ValueError("APK does not declare %s / %s" % (pkg, activity.decode()))
+
+
+def download_apk(url: str, expected_sha: str, cfg: dict) -> str:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".apk-upd-", suffix=".apk", dir=STATE_DIR)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        h = hashlib.sha256()
+        size = 0
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(req, timeout=120) as r:
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_APK_SIZE:
+                    raise ValueError("downloaded APK exceeds %d bytes" % MAX_APK_SIZE)
+                h.update(chunk)
+                out.write(chunk)
+        if h.hexdigest() != expected_sha:
+            raise ValueError("downloaded APK SHA256 mismatch")
+        validate_apk(tmp, expected_sha, cfg)
+        return tmp
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def ready_portal_ip() -> str | None:
+    try:
+        if time.time() - os.path.getmtime(PORTAL_STATE) > GATE_MAX_AGE:
+            return None
+        st = load_json(PORTAL_STATE, {}) or {}
+        if not st.get("ready"):
+            return None
+        ip = st.get("ip")
+        return ip if isinstance(ip, str) and re.fullmatch(r"[0-9.]+", ip) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def adb(argv: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(["adb"] + argv, env=ADB_ENV,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def install_on_portal(apk_path: str, ip: str, pkg: str) -> str:
+    dev = ip + ":5555"
+    c = adb(["connect", dev], timeout=25)
+    if "connected to" not in c.stdout and "already connected" not in c.stdout:
+        raise RuntimeError("adb connect failed: " + (c.stdout + c.stderr).strip()[-300:])
+    dev_path = "/data/local/tmp/.pspp-apk-upd-%d.apk" % os.getpid()
+    try:
+        c = adb(["-s", dev, "push", apk_path, dev_path], timeout=180)
+        if c.returncode != 0:
+            raise RuntimeError("adb push failed: " + (c.stdout + c.stderr).strip()[-300:])
+        c = adb(["-s", dev, "shell", "pm install -r " + dev_path], timeout=180)
+        out = (c.stdout + c.stderr).strip()
+        if "Success" not in out:
+            raise RuntimeError("pm install failed: " + out[-300:])
+        c = adb(["-s", dev, "shell", "pm path " + pkg], timeout=30)
+        if "package:" not in c.stdout:
+            raise RuntimeError("package %s missing after install" % pkg)
+        return out[-300:]
+    finally:
+        try:
+            adb(["-s", dev, "shell", "rm -f " + dev_path], timeout=15)
+        except Exception:
+            pass
+
+
+def app_settings(name: str) -> tuple[dict, str, str]:
+    cfg = APPS[name]
+    repo = uci_get("psportal.global." + cfg["uci_repo"], cfg["default_repo"])
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        repo = cfg["default_repo"]
+    apk_path = uci_get("psportal.global." + cfg["uci_apk"], cfg["default_apk"])
+    return cfg, repo, apk_path
+
+
+def check(name: str) -> dict:
+    cfg, repo, apk_path = app_settings(name)
+    persist = load_json(cfg["persist_file"], {}) or {}
+    local_sha = sha256_file(apk_path) if os.path.isfile(apk_path) else None
+    status = {
+        "app": name,
+        "repo": repo,
+        "apk_path": apk_path,
+        "local_sha256": local_sha,
+        "last_applied_version": persist.get("last_applied_version"),
+        "last_applied_at": persist.get("last_applied_at"),
+        "remote_version": None,
+        "remote_sha256": None,
+        "remote_url": None,
+        "release_url": None,
+        "published_at": None,
+        "release_body": "",
+        "update_available": False,
+        "device_pending": False,
+        "source_valid": False,
+        "portal_ready": bool(ready_portal_ip()),
+        "checked_at": int(time.time()),
+        "error": None,
+    }
+    try:
+        remote = parse_release(fetch_json("https://api.github.com/repos/%s/releases/latest" % repo), cfg)
+        status.update({
+            "remote_version": remote["version"],
+            "remote_sha256": remote["sha256"],
+            "remote_url": remote["url"],
+            "release_url": remote["release_url"],
+            "published_at": remote["published_at"],
+            "release_body": remote["body"],
+            "update_available": remote["sha256"] != local_sha,
+        })
+    except Exception as e:
+        status["error"] = str(e)
+    status["device_pending"] = bool(
+        persist.get("pending_device_install") and
+        persist.get("pending_device_sha256") == local_sha and
+        status["update_available"] is False
+    )
+    status["source_valid"] = bool(
+        not status["error"] and status["remote_version"] and status["remote_sha256"]
+    )
+    try:
+        write_json_atomic(cfg["status_file"], status)
+    except OSError:
+        pass
+    return status
+
+
+def apply(name: str) -> tuple[int, dict]:
+    cfg, repo, apk_path = app_settings(name)
+    status = check(name)
+    if status.get("error"):
+        return 1, {"ok": False, "error": status["error"]}
+    if status["device_pending"]:
+        ip = ready_portal_ip()
+        if not ip:
+            return 1, {"ok": False, "error": "Portal is not ready; retry once jailbroken"}
+        try:
+            out = install_on_portal(apk_path, ip, cfg["pkg"])
+        except Exception as e:
+            return 1, {"ok": False, "error": str(e)}
+        persist = load_json(cfg["persist_file"], {}) or {}
+        persist["pending_device_install"] = False
+        persist["pending_device_sha256"] = None
+        write_json_atomic(cfg["persist_file"], persist)
+        status = check(name)
+        status["last_apply"] = {"ok": True, "changed": False,
+                                "device_install": "installed on %s" % ip,
+                                "install_output": out}
+        try:
+            write_json_atomic(cfg["status_file"], status)
+        except OSError:
+            pass
+        return 0, status["last_apply"]
+    if not status["update_available"]:
+        return 0, {"ok": True, "changed": False, "app": name,
+                   "version": status["remote_version"], "message": "already up to date"}
+    tmp = None
+    try:
+        tmp = download_apk(status["remote_url"], status["remote_sha256"], cfg)
+        if os.path.isfile(apk_path):
+            os.makedirs(cfg["backup_dir"], exist_ok=True)
+            shutil.copyfile(apk_path, os.path.join(cfg["backup_dir"], os.path.basename(apk_path)))
+        os.makedirs(os.path.dirname(apk_path), exist_ok=True)
+        stage = apk_path + ".new"
+        shutil.copyfile(tmp, stage)
+        os.chmod(stage, 0o644)
+        os.replace(stage, apk_path)
+
+        persist = load_json(cfg["persist_file"], {}) or {}
+        persist.update({
+            "last_applied_sha256": status["remote_sha256"],
+            "last_applied_version": status["remote_version"],
+            "last_applied_at": int(time.time()),
+            "repo": repo,
+        })
+        result = {
+            "ok": True,
+            "changed": True,
+            "app": name,
+            "version": status["remote_version"],
+            "sha256": status["remote_sha256"],
+            "router_apk": apk_path,
+        }
+        ip = ready_portal_ip()
+        if ip:
+            out = install_on_portal(apk_path, ip, cfg["pkg"])
+            persist["pending_device_install"] = False
+            persist["pending_device_sha256"] = None
+            result["device_install"] = "installed on %s" % ip
+            result["install_output"] = out
+        else:
+            persist["pending_device_install"] = True
+            persist["pending_device_sha256"] = status["remote_sha256"]
+            result["device_install"] = "pending: portal not ready"
+            result["warning"] = ("Portal is not ready; the device still runs the old APK. "
+                                 "Click update again once the Portal is jailbroken and ready.")
+        write_json_atomic(cfg["persist_file"], persist)
+        status = check(name)
+        status["last_apply"] = result
+        try:
+            write_json_atomic(cfg["status_file"], status)
+        except OSError:
+            pass
+        return 0, result
+    except Exception as e:
+        return 1, {"ok": False, "app": name, "error": str(e)}
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def verify_source(name: str) -> tuple[int, dict]:
+    """Validate that the configured GitHub upstream release is still usable.
+
+    Used by LuCI before saving an enabled auto-install switch and by
+    psportal-postroot before auto-installing on a freshly rooted Portal.
+    """
+    status = check(name)
+    cfg = APPS[name]
+    out = {
+        "app": name,
+        "ok": bool(status.get("source_valid")),
+        "repo": status.get("repo"),
+        "remote_version": status.get("remote_version"),
+        "remote_sha256": status.get("remote_sha256"),
+        "local_apk_present": os.path.isfile(status.get("apk_path") or cfg["default_apk"]),
+        "error": status.get("error"),
+    }
+    return (0 if out["ok"] else 1), out
+
+
+def targets(app: str) -> list[str]:
+    return list(APPS.keys()) if app == "all" else [app]
+
+
+def watch(app: str) -> int:
+    hours = 12
+    try:
+        v = int(uci_get("psportal.global.console_update_interval", "12"))
+        if 1 <= v <= 168:
+            hours = v
+    except ValueError:
+        pass
+    names = targets(app)
+    time.sleep(60)
+    while True:
+        for name in names:
+            try:
+                check(name)
+            except Exception:
+                pass
+        time.sleep(hours * 3600)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--app", choices=["console", "vulcan", "all"], default="all")
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--check", action="store_true")
+    group.add_argument("--status", action="store_true")
+    group.add_argument("--verify-source", action="store_true")
+    group.add_argument("--apply", action="store_true")
+    group.add_argument("--watch", action="store_true")
+    args = ap.parse_args()
+
+    names = targets(args.app)
+    if args.watch:
+        return watch(args.app)
+    if args.verify_source:
+        results = {}
+        rc = 0
+        for n in names:
+            r, res = verify_source(n)
+            results[n] = res
+            if r != 0:
+                rc = r
+        print(json.dumps(results if len(names) > 1 else results[names[0]], ensure_ascii=False, sort_keys=True))
+        return rc
+    if args.status:
+        out = {n: (load_json(APPS[n]["status_file"], {}) or {}) for n in names}
+        print(json.dumps(out if len(names) > 1 else out[names[0]], ensure_ascii=False, sort_keys=True))
+        return 0
+    if args.check:
+        out = {n: check(n) for n in names}
+        print(json.dumps(out if len(names) > 1 else out[names[0]], ensure_ascii=False, sort_keys=True))
+        return 0
+    results = {}
+    rc = 0
+    for n in names:
+        r, res = apply(n)
+        results[n] = res
+        if r != 0:
+            rc = r
+    print(json.dumps(results if len(names) > 1 else results[names[0]], ensure_ascii=False, sort_keys=True))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

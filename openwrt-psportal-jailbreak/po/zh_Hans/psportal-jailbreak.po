@@ -114,8 +114,8 @@ msgstr "临时 Root 完成后，Portal 会在 TCP 5555 端口开放 root ADB；�
 msgid "Service Self-Test"
 msgstr "服务自检"
 
-msgid "Available only after the plugin is enabled and all changes have been applied."
-msgstr "仅在启用插件并完成「保存并应用」后可用。"
+msgid "Runs psportal-check to inspect the currently applied router state at any time; unsaved form drafts do not block it."
+msgstr "随时运行 psportal-check 检查路由器当前已生效的状态；页面未保存的草稿不会阻止自检。"
 
 msgid "Run Self-Test"
 msgstr "运行自检"
@@ -141,8 +141,8 @@ msgstr "自检结果"
 msgid "Unsaved changes detected. Please click Save & Apply first."
 msgstr "检测到未保存的更改，请先点击「保存并应用」。"
 
-msgid "Enable the plugin and click Save & Apply before running self-test."
-msgstr "请先启用插件并点击「保存并应用」，再运行自检。"
+msgid "Unsaved changes are present in the form; this self-test reflects the currently applied router state."
+msgstr "页面存在未保存的更改；本次自检反映的是路由器当前已生效的配置。"
 
 msgid "Self-test execution failed: "
 msgstr "自检执行失败："
@@ -171,14 +171,11 @@ msgstr "设置已成功应用。"
 msgid "Configuration command failed: "
 msgstr "配置命令执行失败："
 
-msgid "Runtime Asset Status"
-msgstr "运行时资产状态"
+msgid "Key runtime assets:"
+msgstr "密钥运行时资产："
 
-msgid "Runtime assets:"
-msgstr "运行时资产："
-
-msgid "%d/%d installed"
-msgstr "已安装 %d/%d"
+msgid "Installed keys %d/%d"
+msgstr "已安装密钥%d/%d"
 
 msgid "missing: %s"
 msgstr "缺失：%s"
@@ -195,50 +192,23 @@ msgstr "缺失"
 msgid "Not installed (optional)"
 msgstr "未安装（可选）"
 
-msgid "Upload Runtime Assets"
-msgstr "上传运行时资产"
-
-msgid "Upload the excluded ADB key pair, TLS leaf key, launcher APK and optional Portal Console APK directly from your computer. Files are installed with correct permissions and the payload public key is refreshed automatically."
-msgstr "直接从电脑上传未随公开包分发的 ADB 密钥对、TLS 叶私钥、启动器 APK 以及可选的 Portal 控制台 APK。文件将按正确权限安装，并自动刷新 payload 中的公钥与校验清单。"
-
 msgid "ADB private key (adbkey)"
 msgstr "ADB 私钥（adbkey）"
 
 msgid "ADB public key (adbkey.pub)"
 msgstr "ADB 公钥（adbkey.pub）"
 
-msgid "Launcher APK (vulcan-launcher.apk)"
-msgstr "启动器 APK（vulcan-launcher.apk）"
+msgid "Vulcan Launcher (vulcan-launcher)"
+msgstr "vulcan启动器（vulcan-launcher）"
 
-msgid "Portal Console APK (optional, psportal-console.apk)"
-msgstr "Portal 控制台 APK（可选，psportal-console.apk）"
+msgid "Portal Console (psportal-console)"
+msgstr "Portal 控制台（psportal-console）"
 
 msgid "TLS leaf private key (leaf_key.pem)"
 msgstr "TLS 叶私钥（leaf_key.pem）"
 
 msgid "TLS certificate chain (server.pem)"
 msgstr "TLS 证书链（server.pem）"
-
-msgid "ADB key pair: upload adbkey together with adbkey.pub so the payload trusts this key."
-msgstr "ADB 密钥对：请同时上传 adbkey 与 adbkey.pub，使越狱 payload 信任此密钥。"
-
-msgid "TLS: leaf_key.pem must match server.pem. To replace the certificate, upload both; otherwise keep the existing server.pem."
-msgstr "TLS：leaf_key.pem 必须与 server.pem 配对。更换证书时请同时上传两者；否则保留现有 server.pem。"
-
-msgid "Portal Console (optional): if psportal-console.apk is uploaded, it is installed and initialized automatically after root (volume+ and volume- opens the console)."
-msgstr "Portal 控制台（可选）：上传 psportal-console.apk 后，破解完成将自动安装并初始化（同时按音量+与音量-呼出控制台）。"
-
-msgid "Upload Selected Files"
-msgstr "上传所选文件"
-
-msgid "Select at least one file to upload."
-msgstr "请至少选择一个要上传的文件。"
-
-msgid "Uploading assets..."
-msgstr "正在上传资产..."
-
-msgid "Uploading %d selected file(s) to the router..."
-msgstr "正在向路由器上传 %d 个所选文件..."
 
 msgid "Uploading %s: %d / %d bytes"
 msgstr "正在上传 %s：%d / %d 字节"
@@ -255,20 +225,32 @@ msgstr "资产上传失败："
 msgid "Auto-install Vulcan Launcher"
 msgstr "越狱后自动安装 Vulcan 启动器"
 
-msgid "Install Vulcan Launcher (dev.vulcanlauncher) over ADB and set it as the HOME launcher after temporary root. On FW 6.x/7.x the exploit chain itself also installs Vulcan; this switch controls the router-side ADB install and HOME role."
-msgstr "临时 root 后通过 ADB 安装 Vulcan Launcher（dev.vulcanlauncher）并设为默认桌面。6.x/7.x 固件的利用链自身也会安装 Vulcan；此开关控制路由器侧的 ADB 安装与 HOME 角色设置。"
+msgid "Off by default. When enabled, verifies that the configured Vulcan Launcher upstream release is still valid, then installs it over ADB and sets the HOME launcher after temporary root (fetching the verified upstream APK first if none is uploaded). Both APKs can be installed at any time after jailbreaking from the Runtime Assets tab."
+msgstr "默认不勾选。勾选后先校验所配置的 Vulcan 启动器上游源是否仍有效，再于临时 root 后经 ADB 安装并设为默认桌面（若未上传 APK，则先从已校验的上游下载）。两个 APK 均可在越狱后随时从「运行时资产」页安装。"
 
 msgid "Auto-install PS Portal Console"
 msgstr "越狱后自动安装 Portal 控制台"
 
-msgid "Install PS Portal Console (cn.axi.psportal) and initialize permissions and the volume+/- hotkey after temporary root. Requires psportal-console.apk on the router; already installed apps are not re-initialized."
-msgstr "临时 root 后安装 Portal 控制台（cn.axi.psportal）并初始化权限与音量+/- 快捷键。需要路由器上存在 psportal-console.apk；已安装的应用不会重复初始化。"
+msgid "Off by default. When enabled, verifies that the configured PS Portal Console upstream release is still valid, then installs it and initializes permissions and the volume+/- hotkey after temporary root (fetching the verified upstream APK first if none is uploaded). Both APKs can be installed at any time after jailbreaking from the Runtime Assets tab."
+msgstr "默认不勾选。勾选后先校验所配置的 Portal 控制台上游源是否仍有效，再于临时 root 后安装并初始化权限与音量+/- 快捷键（若未上传 APK，则先从已校验的上游下载）。两个 APK 均可在越狱后随时从「运行时资产」页安装。"
 
-msgid "Auto-install Policy"
-msgstr "自动安装策略"
+msgid "Vulcan Launcher"
+msgstr "Vulcan 启动器"
 
-msgid "At least one of Vulcan Launcher or PS Portal Console must be enabled for automatic post-root installation."
-msgstr "Vulcan 启动器与 Portal 控制台至少需启用一项，以便越狱后自动安装。"
+msgid "PS Portal Console"
+msgstr "Portal 控制台"
+
+msgid "Verifying upstream sources..."
+msgstr "正在校验上游源..."
+
+msgid "Checking that the selected auto-install APK upstream releases are still valid..."
+msgstr "正在检查已勾选自动安装 APK 的上游源是否仍然有效..."
+
+msgid "Auto-install of %s requires a valid upstream source (%s). Check failed: %s"
+msgstr "自动安装 %s 需要有效的上游源（%s），校验失败：%s"
+
+msgid "upstream source unavailable"
+msgstr "上游源不可用"
 
 msgid "PS Portal status:"
 msgstr "PS Portal 状态："
@@ -285,11 +267,23 @@ msgstr "已越狱（本次开机周期内就绪）"
 msgid "ADB: %s | Launcher: %s | Console: %s | HOME: %s | Hotkey: %s"
 msgstr "ADB：%s | 启动器：%s | 控制台：%s | 默认桌面：%s | 快捷键：%s"
 
-msgid "yes"
-msgstr "是"
+msgid "Ready"
+msgstr "已就绪"
 
-msgid "no"
-msgstr "否"
+msgid "Not ready"
+msgstr "未就绪"
+
+msgid "Installed"
+msgstr "已安装"
+
+msgid "Not installed"
+msgstr "未安装"
+
+msgid "Active"
+msgstr "已激活"
+
+msgid "Inactive"
+msgstr "未激活"
 
 msgid "Jailbreak expired after Portal reboot"
 msgstr "Portal 重启后越狱已失效"
@@ -588,17 +582,11 @@ msgstr "关闭（保持索尼原厂界面）"
 msgid "Auto (detect installed app)"
 msgstr "自动（按已安装应用选择）"
 
-msgid "Installed APKs"
-msgstr "已安装应用"
-
-msgid "Reads display names of all APKs installed on the Portal after jailbreaking."
-msgstr "读取 Portal 越狱后安装的所有应用显示名称（含应用名与包名）。"
+msgid "The refresh button to the right of this dropdown is only available when the Portal host is jailbroken and connected to the router network."
+msgstr "刷新按钮仅当 Portal 主机已越狱且接入路由器所在网络时可用。"
 
 msgid "Refresh installed APKs"
 msgstr "刷新已安装 APK"
-
-msgid "Only available when the Portal host is jailbroken and connected to the router network."
-msgstr "仅当 Portal 主机已越狱且接入路由器所在网络时可用。"
 
 msgid "Click the refresh button to load the app list."
 msgstr "点击刷新按钮以加载应用列表。"
@@ -630,5 +618,92 @@ msgstr "未找到已安装 APK；请先对 Portal 执行越狱。"
 msgid "Failed to query installed APKs: %s"
 msgstr "查询已安装 APK 失败：%s"
 
-msgid "Cannot verify installed APKs while the Portal is offline; an uninstalled wake target will keep the stock screen."
-msgstr "Portal 离线时无法核验已安装 APK；若所配目标未安装，将保持索尼原厂界面。"
+msgid "Downloading and installing update..."
+msgstr "正在下载并安装更新..."
+
+msgid "Release notes"
+msgstr "查看发布说明"
+
+msgid "Update command failed"
+msgstr "更新命令执行失败"
+
+msgid "APK Assets"
+msgstr "APK 资产"
+
+msgid "APK installed on Portal (%s)."
+msgstr "APK 已安装到 Portal（%s）。"
+
+msgid "APK online install/update verifies the GitHub release SHA-256 digest and APK identifiers, backs up the old copy and replaces the router APK. If no APK is uploaded yet, it can be installed online directly. Portal must be jailbroken and ready for device installation; never automatic."
+msgstr "APK 在线安装/更新会校验 GitHub 发布资产的 SHA-256 摘要与 APK 标识，备份旧版并替换路由器 APK；即使尚未上传 APK，也可直接在线安装。安装到设备需 Portal 已越狱且就绪，绝不自动执行。"
+
+msgid "APK updated to %s. %s"
+msgstr "APK 已更新至 %s。%s"
+
+msgid "Already up to date with upstream (%s)."
+msgstr "已与上游版本一致（%s）。"
+
+msgid "Check failed"
+msgstr "检查失败"
+
+msgid "Checking upstream and installing..."
+msgstr "正在检查上游并安装..."
+
+msgid "Install on Portal"
+msgstr "安装到 Portal"
+
+msgid "Key Assets"
+msgstr "密钥资产"
+
+msgid "Keys are validated as pairs (adbkey + adbkey.pub, server.pem + leaf_key.pem); upload the counterpart first or together."
+msgstr "密钥按对校验（adbkey + adbkey.pub、server.pem + leaf_key.pem）；请先上传或同时上传配对的另一半。"
+
+msgid "Manage key and APK assets per row: view status, upload files and install or update APKs online. Nothing is installed automatically."
+msgstr "按行管理密钥与 APK 资产：查看状态、上传文件以及在线安装或更新 APK；不会自动安装。"
+
+msgid "Not checked yet"
+msgstr "尚未检查"
+
+msgid "Online Install"
+msgstr "在线安装"
+
+msgid "Online Install / Update"
+msgstr "在线安装 / 更新"
+
+msgid "Online Update"
+msgstr "在线更新"
+
+msgid "Online update failed: "
+msgstr "在线更新失败："
+
+msgid "Refresh Assets & Upstream"
+msgstr "刷新资产与上游"
+
+msgid "Refreshing..."
+msgstr "正在刷新..."
+
+msgid "Router updated; device install pending"
+msgstr "路由器已更新，等待安装到设备"
+
+msgid "Select a file for %s first."
+msgstr "请先为 %s 选择文件。"
+
+msgid "Up to date (%s)"
+msgstr "已最新（%s）"
+
+msgid "Update"
+msgstr "更新"
+
+msgid "Upload"
+msgstr "上传"
+
+msgid "Uploading %s to the router..."
+msgstr "正在上传 %s 到路由器..."
+
+msgid "Uploading asset..."
+msgstr "正在上传资产..."
+
+msgid "Upstream %s available"
+msgstr "上游 %s 可更新"
+
+msgid "Upstream %s; install directly"
+msgstr "上游 %s，可直接安装"
