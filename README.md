@@ -11,6 +11,8 @@
 
 ---
 
+# 功能概览
+
 ## 网络隔离与阻断管理
 
 - **总体行为**：按 Portal MAC 单独下发 DNS/NTP 并控制其 WAN 访问，不创建 WiFi/SSID，也不影响其他 LAN 设备与 LuCI。触发域、Sony/DoH 域、DoH 直连 IP 与自定义阻断 IP 均预置且可按需增删，并与 `luci-app-switch2-block` 共存。

@@ -11,6 +11,8 @@ Supports **OpenWrt 24.10.5 (opkg / `.ipk`)** and **25.12.7 (apk / `.apk`)**, wit
 
 ---
 
+# Features
+
 ## Network Isolation and Blocking
 
 - **Overall behavior**: assigns DNS/NTP and controls WAN access for the Portal MAC only, creates no WiFi/SSID, and leaves other LAN devices and LuCI untouched. Trigger domains, Sony/DoH domains, direct DoH IPs and custom blocked IPs are pre-populated and editable as needed, and coexist with `luci-app-switch2-block`.
