@@ -339,4 +339,3 @@ PS Portal 完整重启后 `TCP:5555` 与 root 消失，需要重新走一次软�
 
 - [Sy1ens/qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) —— 原始 ESP32-C3 / Windows 热点越狱链
 - [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console) —— PS Portal Console
-- [xbcyl813/openwrt-nx2-zeldanotes](https://github.com/xbcyl813/openwrt-nx2-zeldanotes) —— 在线编译与依赖自愈方案参考

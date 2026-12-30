@@ -339,4 +339,3 @@ This project is intended only for personally owned devices and technical researc
 
 - [Sy1ens/qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) — original ESP32-C3 / Windows hotspot jailbreak chain
 - [Axixi2233/psportal-console](https://github.com/Axixi2233/psportal-console) — PS Portal Console
-- [xbcyl813/openwrt-nx2-zeldanotes](https://github.com/xbcyl813/openwrt-nx2-zeldanotes) — reference for online builds and dependency auto-healing
